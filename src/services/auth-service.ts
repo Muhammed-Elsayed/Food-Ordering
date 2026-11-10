@@ -4,7 +4,7 @@ import { jwtConfig, otpConfig, passwordResetConfig, sessionConfig } from "../con
 import { generatePasswordResetToken, generateToken, readPasswordResetToken } from "../middleware/JWT.js";
 import {
   normalizeEmail, type AuthSession, type ChangePasswordInput, type EmailCodeInput, type EmailInput, type LoginInput,
-  type RefreshInput, type RegisterInput, type ResetPasswordInput,
+  type RefreshInput, type RegisterInput, type RegistrationCodeInput, type RegistrationIdInput, type ResetPasswordInput,
 } from "../schemas/auth-schemas.js";
 import type { EmailSender } from "../schemas/email-schemas.js";
 import type { NewUser, PublicUser, SignInMethod } from "../schemas/user-schemas.js";
@@ -36,7 +36,8 @@ const emailTakenMessages: Record<SignInMethod, Record<SignInMethod, string>> = {
 
 const invalidCredentials = () => WebError.UnAuthorized("Invalid email or password.");
 const sessionEnded = () => WebError.UnAuthorized("Your session has ended. Log in again.");
-const noSignUpWaiting = () => WebError.BadRequest("No sign-up is waiting for this email. Register again.");
+// Also for registrationIds that never existed: the answer reveals nothing about any email.
+const signUpExpired = () => WebError.BadRequest("This sign-up has expired. Register again.");
 // Password reset answers every failure the same way, so it never reveals which emails have accounts.
 const resetCodeInvalid = () => WebError.BadRequest("This code is wrong or has expired.");
 const resetExpired = () => WebError.BadRequest("This password reset has expired. Ask for a new code.");
@@ -78,41 +79,38 @@ export class AuthService {
     return { created: false, session: await this.logIn(createdInParallel) };
   }
 
-  // The account is created only by verifyRegistration, once the emailed code matches.
-  // Registering again within the cooldown keeps the code already sent.
+  // Each sign-up is separate: registering the same email again starts another sign-up and
+  // never changes this one. The account is created only by verifyRegistration, with the
+  // details of the sign-up whose code was entered.
   async register(input: RegisterInput) {
     if (await this.users.findByEmail(input.email)) throw await this.emailTaken(input.email, "password");
 
     const passwordHash = await hashPassword(input.password);
-    await this.codes.send(input.email, "register");
-    await this.registrations.save({
+    const registrationId = await this.registrations.start({
       email: input.email, passwordHash, firstName: input.firstName, lastName: input.lastName, phone: input.phone,
     });
-    return { email: input.email, expiresIn: otpConfig.codeExpiresIn };
+    return { registrationId, email: input.email, expiresIn: otpConfig.codeExpiresIn };
   }
 
-  async resendCode({ email }: EmailInput) {
-    if (!(await this.registrations.find(email))) throw noSignUpWaiting();
-    const wait = await this.codes.send(email, "register");
-    if (wait > 0) throw WebError.TooManyRequests(`Wait ${wait} seconds before asking for another code.`);
-    return { email, expiresIn: otpConfig.codeExpiresIn };
+  async resendCode({ registrationId }: RegistrationIdInput) {
+    const result = await this.registrations.resend(registrationId);
+    if (result.status === "missing") throw signUpExpired();
+    if (result.status === "wait") throw WebError.TooManyRequests(`Wait ${result.seconds} seconds before asking for another code.`);
+    if (result.status === "limit") throw WebError.TooManyRequests("No more codes for this sign-up. Register again.");
+    return { registrationId, email: result.email, expiresIn: otpConfig.codeExpiresIn };
   }
 
-  async verifyRegistration({ email, code }: EmailCodeInput): Promise<AuthSession> {
-    const result = await this.codes.check(email, "register", code);
-    if (result.status === "missing") throw noSignUpWaiting();
+  async verifyRegistration({ registrationId, code }: RegistrationCodeInput): Promise<AuthSession> {
+    const result = await this.registrations.check(registrationId, code);
+    if (result.status === "missing") throw signUpExpired();
     if (result.status === "expired") throw WebError.BadRequest("This code has expired. Ask for a new one.");
-    if (result.status === "locked") throw WebError.BadRequest("Too many wrong codes. Ask for a new one.");
+    if (result.status === "locked") throw WebError.BadRequest("Too many wrong codes. Register again.");
     if (result.status === "wrong") throw WebError.BadRequest("The code is wrong.", { attemptsLeft: result.attemptsLeft });
 
-    const pending = await this.registrations.find(email);
-    if (!pending) throw noSignUpWaiting();
-    const session = await this.createAndLogIn({
-      email, passwordHash: pending.passwordHash, firstName: pending.firstName, lastName: pending.lastName,
-      phone: pending.phone, emailVerified: true,
-    });
-    await this.codes.consume(email, "register");
-    await this.registrations.delete(email);
+    const { email, passwordHash, firstName, lastName, phone } = result.registration;
+    const session = await this.createAndLogIn({ email, passwordHash, firstName, lastName, phone, emailVerified: true });
+    // Any other sign-up for this email (someone else's included) can no longer finish.
+    await this.registrations.deleteAllForEmail(email);
     // The email was taken after the code was sent, e.g. by Continue with Google.
     if (!session) throw await this.emailTaken(email, "password");
     return session;

@@ -1,5 +1,5 @@
+// Sign-up codes live on pending_registrations.
 enum EmailCodePurpose {
-  register
   password_reset
 
   @@map("email_code_purpose")

@@ -86,12 +86,13 @@ are removed the next time that user logs in.
 
 ### `email_codes`
 
-One-time 6-digit codes sent by email, at most one per email and purpose.
+One-time 8-digit password-reset codes sent by email, at most one per email and purpose.
+Sign-up codes are stored on `pending_registrations`.
 
 | Column | Notes |
 | --- | --- |
 | `email` | Stored trimmed and lowercase |
-| `purpose` | Enum `email_code_purpose`: `register` or `password_reset`. Key: (`email`, `purpose`) |
+| `purpose` | Enum `email_code_purpose`: `password_reset`. Key: (`email`, `purpose`) |
 | `code_hash` | HMAC-SHA256 of `purpose:email:code`, keyed with `OTP_SECRET_KEY`. A code only works for its purpose |
 | `code_sent_at` | For the 60-second cooldown between codes |
 | `expires_at` | 10 minutes after the code was sent |
@@ -103,19 +104,27 @@ used. To add a new kind of code, add a value to the enum in a migration.
 
 ### `pending_registrations`
 
-An email/password sign-up waiting for its code (`email_codes` with purpose `register`). The
-user row is created only after the code is verified.
+An email/password sign-up waiting for its code, one row per sign-up. The user row is created
+only after the code is verified, with the details of the row whose code was entered.
 
 | Column | Notes |
 | --- | --- |
-| `email` | Primary key, stored trimmed and lowercase |
+| `id` | Primary key, random UUID. The `registrationId` the client sends to verify and resend |
+| `email` | Stored trimmed and lowercase. Not unique: each sign-up for an email is its own row (indexed) |
 | `password_hash` | argon2id |
 | `first_name`, `last_name` | Never blank |
 | `phone` | Optional, E.164 |
-| `created_at` | Timestamp |
+| `code_hash` | HMAC-SHA256 of `register:id:code`, keyed with `OTP_SECRET_KEY`. A code verifies only its own row |
+| `code_sent_at` | For the 60-second cooldown between codes |
+| `expires_at` | 10 minutes after the code was sent |
+| `attempts` | Wrong codes for this sign-up, at most 5, across resends |
+| `resends` | New codes sent, at most 3 |
+| `created_at` | A sign-up can be finished or resent for an hour |
 
-Registering again with the same email replaces the details. Rows are deleted once verified.
-Rows and codes that are never used stay in their tables for now.
+A row is never changed by another sign-up: that is what stops someone from replacing the
+password behind a code the owner already received. When a sign-up is verified, every row
+for that email is deleted. Rows older than an hour are deleted when the same email signs up
+again; rows for emails that never come back stay for now.
 
 ### Restaurants and menus
 

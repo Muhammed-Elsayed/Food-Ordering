@@ -5,6 +5,7 @@ import RestaurantController from "../controllers/restaurant-controller.js";
 import type { RoutesConfig } from "../schemas/routes-schemas.js";
 import { authService } from "../services/auth-service.js";
 import { categoryService } from "../services/category-service.js";
+import { oauthAttemptService } from "../services/oauth-attempt-service.js";
 import { restaurantService } from "../services/restaurant-service.js";
 import AuthRoutes from "./auth-routes.js";
 import CategoryRoutes from "./category-routes.js";
@@ -17,7 +18,7 @@ class MainRoutes {
   private readonly restaurants = new RestaurantRoutes(new RestaurantController(restaurantService));
 
   constructor(config: RoutesConfig) {
-    this.auth = new AuthRoutes(config.googleAuth, new AuthController(authService));
+    this.auth = new AuthRoutes(config.googleAuth, new AuthController(authService), oauthAttemptService);
     this.initializeAppRoutes();
   }
 

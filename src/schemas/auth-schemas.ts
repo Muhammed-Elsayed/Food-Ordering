@@ -1,3 +1,4 @@
+import { otpConfig } from "../config/index.js";
 import { readInput } from "./request-schemas.js";
 import type { PublicUser } from "./user-schemas.js";
 
@@ -29,6 +30,15 @@ export interface EmailInput {
 
 export interface EmailCodeInput {
   email: string;
+  code: string;
+}
+
+export interface RegistrationIdInput {
+  registrationId: string;
+}
+
+export interface RegistrationCodeInput {
+  registrationId: string;
   code: string;
 }
 
@@ -113,13 +123,44 @@ export function parseEmail(body: unknown): EmailInput {
   return { email };
 }
 
+function readCode(code: string | undefined, fields: Record<string, string>) {
+  const value = code?.trim() ?? "";
+  if (!new RegExp(`^[0-9]{${otpConfig.codeDigits}}$`).test(value)) {
+    fields.code = `Enter the ${otpConfig.codeDigits}-digit code from the email.`;
+  }
+  return value;
+}
+
+// A UUID, as returned by POST /auth/register.
+function readRegistrationId(id: string | undefined, fields: Record<string, string>) {
+  const value = id?.trim().toLowerCase() ?? "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) {
+    fields.registrationId = "Send the registrationId returned when you registered.";
+  }
+  return value;
+}
+
 export function parseEmailCode(body: unknown): EmailCodeInput {
   const { fields, text, throwIfInvalid } = readInput(body);
   const email = readEmail(text("email"), fields);
-  const code = text("code")?.trim() ?? "";
-  if (!/^[0-9]{6}$/.test(code)) fields.code = "Enter the 6-digit code from the email.";
+  const code = readCode(text("code"), fields);
   throwIfInvalid();
   return { email, code };
+}
+
+export function parseRegistrationId(body: unknown): RegistrationIdInput {
+  const { fields, text, throwIfInvalid } = readInput(body);
+  const registrationId = readRegistrationId(text("registrationId"), fields);
+  throwIfInvalid();
+  return { registrationId };
+}
+
+export function parseRegistrationCode(body: unknown): RegistrationCodeInput {
+  const { fields, text, throwIfInvalid } = readInput(body);
+  const registrationId = readRegistrationId(text("registrationId"), fields);
+  const code = readCode(text("code"), fields);
+  throwIfInvalid();
+  return { registrationId, code };
 }
 
 export function parseRefresh(body: unknown): RefreshInput {

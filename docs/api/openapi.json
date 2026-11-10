@@ -21,7 +21,7 @@
     },
     {
       "name": "Sign-up",
-      "description": "Email and password sign-up, confirmed with a 6-digit code."
+      "description": "Email and password sign-up, confirmed with an 8-digit code."
     },
     {
       "name": "Login and sessions",
@@ -79,7 +79,7 @@
         "summary": "Start sign-up",
         "operationId": "register",
         "security": [],
-        "description": "Validates the details and emails a 6-digit code (valid 10 minutes). No account exists until\n`/auth/register/verify` succeeds. Registering again with the same email replaces the waiting sign-up.\n\nRate limits: 10 per hour per IP, 5 per hour per email.",
+        "description": "Validates the details and emails an 8-digit code (valid 10 minutes). No account exists until\n`/auth/register/verify` succeeds. Returns a `registrationId`: the client keeps it (in memory, never\nfrom a URL) and sends it to verify and resend. Each sign-up is separate: registering the same email\nagain starts another sign-up and never changes this one, and a code only verifies its own sign-up.\n\nRate limits: 10 per hour per IP, 5 per hour per email.",
         "requestBody": {
           "required": true,
           "content": {
@@ -103,16 +103,17 @@
         },
         "responses": {
           "202": {
-            "description": "Code sent. In development it is printed to the server console.",
+            "description": "Code sent. In development it is printed to the server console. Keep `registrationId` for verify and resend.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CodeSent"
+                  "$ref": "#/components/schemas/SignUpStarted"
                 },
                 "examples": {
                   "codeSent": {
                     "value": {
-                      "message": "We sent a 6-digit code to your email.",
+                      "message": "We sent a code to your email.",
+                      "registrationId": "f13d2acc-5fb7-4244-b958-fdf53f324f7b",
                       "email": "sara@example.com",
                       "expiresIn": 600
                     }
@@ -245,19 +246,19 @@
         "summary": "Verify the code and create the account",
         "operationId": "verifyRegistration",
         "security": [],
-        "description": "Creates the account with `emailVerified: true` and logs it in. Five wrong codes end the code;\nask for a new one with `/auth/register/resend`.\n\nRate limit: 30 per 15 minutes per IP.",
+        "description": "Creates the account with the details of this sign-up, `emailVerified: true`, and logs it in. Any\nother sign-up for the same email is deleted. Five wrong codes end the sign-up (resending does not\nreset the count). An expired code can be replaced with `/auth/register/resend`.\n\nRate limit: 30 per 15 minutes per IP.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/VerifyRequest"
+                "$ref": "#/components/schemas/VerifyRegistrationRequest"
               },
               "examples": {
                 "example": {
                   "value": {
-                    "email": "sara@example.com",
-                    "code": "123456"
+                    "registrationId": "f13d2acc-5fb7-4244-b958-fdf53f324f7b",
+                    "code": "55119846"
                   }
                 }
               }
@@ -296,7 +297,7 @@
             }
           },
           "400": {
-            "description": "Invalid body, wrong or expired code, or no sign-up waiting.",
+            "description": "Invalid body, wrong or expired code, or the sign-up expired (also for unknown ids).",
             "content": {
               "application/json": {
                 "schema": {
@@ -329,13 +330,13 @@
                   "tooManyWrongCodes": {
                     "value": {
                       "error": "BadRequestError",
-                      "message": "Too many wrong codes. Ask for a new one."
+                      "message": "Too many wrong codes. Register again."
                     }
                   },
-                  "noSignUp": {
+                  "signUpExpired": {
                     "value": {
                       "error": "BadRequestError",
-                      "message": "No sign-up is waiting for this email. Register again."
+                      "message": "This sign-up has expired. Register again."
                     }
                   },
                   "invalidFields": {
@@ -343,7 +344,7 @@
                       "error": "BadRequestError",
                       "message": "Some fields are invalid.",
                       "fields": {
-                        "code": "Enter the 6-digit code from the email."
+                        "code": "Enter the 8-digit code from the email."
                       }
                     }
                   }
@@ -419,18 +420,18 @@
         "summary": "Send a new code",
         "operationId": "resendCode",
         "security": [],
-        "description": "Replaces the code and resets the wrong-code count. Allowed once every 60 seconds.\n\nRate limits: 10 per hour per IP, 5 per hour per email.",
+        "description": "Replaces the code of this sign-up (the wrong-code count carries over). Allowed once every 60 seconds,\nat most 3 times per sign-up, while the sign-up is less than an hour old.\n\nRate limit: 10 per hour per IP.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmailRequest"
+                "$ref": "#/components/schemas/RegistrationIdRequest"
               },
               "examples": {
                 "example": {
                   "value": {
-                    "email": "sara@example.com"
+                    "registrationId": "f13d2acc-5fb7-4244-b958-fdf53f324f7b"
                   }
                 }
               }
@@ -439,16 +440,17 @@
         },
         "responses": {
           "202": {
-            "description": "Code sent. In development it is printed to the server console.",
+            "description": "Code sent. In development it is printed to the server console. Keep `registrationId` for verify and resend.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CodeSent"
+                  "$ref": "#/components/schemas/SignUpStarted"
                 },
                 "examples": {
                   "codeSent": {
                     "value": {
                       "message": "We sent a new code to your email.",
+                      "registrationId": "f13d2acc-5fb7-4244-b958-fdf53f324f7b",
                       "email": "sara@example.com",
                       "expiresIn": 600
                     }
@@ -458,7 +460,7 @@
             }
           },
           "400": {
-            "description": "Invalid email, or no sign-up waiting.",
+            "description": "Invalid registrationId, or the sign-up expired (also for unknown ids).",
             "content": {
               "application/json": {
                 "schema": {
@@ -472,10 +474,19 @@
                   ]
                 },
                 "examples": {
-                  "noSignUp": {
+                  "signUpExpired": {
                     "value": {
                       "error": "BadRequestError",
-                      "message": "No sign-up is waiting for this email. Register again."
+                      "message": "This sign-up has expired. Register again."
+                    }
+                  },
+                  "invalidFields": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "registrationId": "Send the registrationId returned when you registered."
+                      }
                     }
                   }
                 }
@@ -483,7 +494,7 @@
             }
           },
           "429": {
-            "description": "Asked again within 60 seconds, or rate limited.",
+            "description": "Asked again within 60 seconds, 3 codes already resent, or rate limited.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds until the limit resets.",
@@ -516,10 +527,16 @@
                       "message": "Wait 42 seconds before asking for another code."
                     }
                   },
+                  "noMoreCodes": {
+                    "value": {
+                      "error": "TooManyRequestsError",
+                      "message": "No more codes for this sign-up. Register again."
+                    }
+                  },
                   "rateLimited": {
                     "value": {
                       "error": "TooManyRequestsError",
-                      "message": "Too many code requests for this email. Try again later."
+                      "message": "Too many code requests from your network. Try again later."
                     }
                   }
                 }
@@ -880,7 +897,7 @@
         "summary": "Email a reset code",
         "operationId": "forgotPassword",
         "security": [],
-        "description": "Always answers 202 with the same body, so it never reveals which emails have accounts.\nActive password accounts get a 6-digit code (valid 10 minutes); Google accounts get a reminder to\nuse Continue with Google; unknown or disabled accounts get nothing. Asking again within 60 seconds\nsends nothing new: use the code already sent.\n\nRate limits: 10 per hour per IP, 5 per hour per email.",
+        "description": "Always answers 202 with the same body, so it never reveals which emails have accounts.\nActive password accounts get an 8-digit code (valid 10 minutes); Google accounts get a reminder to\nuse Continue with Google; unknown or disabled accounts get nothing. Asking again within 60 seconds\nsends nothing new: use the code already sent.\n\nRate limits: 10 per hour per IP, 5 per hour per email.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1006,7 +1023,7 @@
                 "example": {
                   "value": {
                     "email": "sara@example.com",
-                    "code": "123456"
+                    "code": "55119846"
                   }
                 }
               }
@@ -1058,7 +1075,7 @@
                       "error": "BadRequestError",
                       "message": "Some fields are invalid.",
                       "fields": {
-                        "code": "Enter the 6-digit code from the email."
+                        "code": "Enter the 8-digit code from the email."
                       }
                     }
                   }
@@ -1922,6 +1939,44 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit": {
+                "description": "e.g. `limit=5, remaining=0, reset=900`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "RateLimit-Policy": {
+                "description": "e.g. `5;w=900`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "rateLimited": {
+                    "value": {
+                      "error": "TooManyRequestsError",
+                      "message": "Too many Google sign-in attempts from your network. Try again later."
+                    }
+                  }
+                }
+              }
+            }
+          },
           "500": {
             "description": "Could not start.",
             "content": {
@@ -1940,16 +1995,35 @@
             }
           },
           "503": {
-            "description": "Google client not configured.",
+            "description": "Google client or Redis not configured, or Redis unreachable.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MessageError"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/MessageError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
                 },
                 "examples": {
                   "missing": {
                     "value": {
                       "message": "Set OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET in .env, then restart."
+                    }
+                  },
+                  "noRedis": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set REDIS_URL in .env, then restart."
+                    }
+                  },
+                  "redisDown": {
+                    "value": {
+                      "error": "ServiceUnavailableError",
+                      "message": "This feature is unavailable right now. Try again shortly."
                     }
                   }
                 }
@@ -2148,6 +2222,24 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Redis unreachable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "redisDown": {
+                    "value": {
+                      "error": "ServiceUnavailableError",
+                      "message": "This feature is unavailable right now. Try again shortly."
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2268,6 +2360,64 @@
           }
         }
       },
+      "SignUpStarted": {
+        "type": "object",
+        "required": [
+          "message",
+          "registrationId",
+          "email",
+          "expiresIn"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "registrationId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Identifies this sign-up. Send it to verify and resend."
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "description": "Normalized (trimmed, lowercase)."
+          },
+          "expiresIn": {
+            "type": "integer",
+            "description": "Code lifetime in seconds.",
+            "example": 600
+          }
+        }
+      },
+      "VerifyRegistrationRequest": {
+        "type": "object",
+        "required": [
+          "registrationId",
+          "code"
+        ],
+        "properties": {
+          "registrationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[0-9]{8}$"
+          }
+        }
+      },
+      "RegistrationIdRequest": {
+        "type": "object",
+        "required": [
+          "registrationId"
+        ],
+        "properties": {
+          "registrationId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "CodeSent": {
         "type": "object",
         "required": [
@@ -2341,7 +2491,7 @@
           },
           "code": {
             "type": "string",
-            "pattern": "^[0-9]{6}$"
+            "pattern": "^[0-9]{8}$"
           }
         }
       },

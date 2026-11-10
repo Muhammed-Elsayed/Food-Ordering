@@ -6,7 +6,7 @@ const { setup, jwtSecret, linkedUser } = require('./app-harness.cjs');
 const account = { email: 'cook@example.com', password: 'correct horse battery', firstName: 'Sara', lastName: 'Adel' };
 const email = account.email;
 const newPassword = 'a brand new password';
-const wrongCode = code => (code === '000000' ? '111111' : '000000');
+const wrongCode = code => (code === '00000000' ? '11111111' : '00000000');
 
 async function passwordAccount() {
   const app = setup(undefined, { users: [{ ...linkedUser }] });
@@ -36,7 +36,7 @@ test('forgot always answers 202 the same way, and only password accounts get a c
 
   const newEmails = app.emails.slice(sent);
   assert.equal(newEmails.length, 2);
-  assert.match(newEmails[0], /To: cook@example.com .*password reset code is \d{6}$/);
+  assert.match(newEmails[0], /To: cook@example.com .*password reset code is \d{8}\./);
   assert.match(newEmails[1], /To: learner@example.com .*Continue with Google/);
   assert.deepEqual(app.emailCodes.map(row => [row.email, row.purpose]), [[email, 'password_reset']]);
 });
@@ -68,7 +68,7 @@ test('the full reset: code, reset token, new password, every old session ended, 
 
 test('every failed code check gets the same 400, and five wrong codes end the code', async () => {
   const { app } = await passwordAccount();
-  const unknown = await app.verifyResetCode({ email: 'nobody@example.com', code: '123456' });
+  const unknown = await app.verifyResetCode({ email: 'nobody@example.com', code: '12345678' });
   assert.equal(unknown.statusCode, 400);
 
   await app.forgotPassword({ email });
@@ -118,10 +118,10 @@ test('a reset token works once, and only as a reset token', async () => {
 
 test('a sign-up code is not a reset code', async () => {
   const app = setup(undefined, { users: [] });
-  await app.register(account);
+  const { registrationId } = (await app.register(account)).body;
   const signUpCode = app.lastCode(email);
   // The account now exists (e.g. created on another device) and asks for a reset.
-  await app.verify({ email, code: signUpCode });
+  await app.verify({ registrationId, code: signUpCode });
   await app.forgotPassword({ email });
   const resetCode = app.lastCode(email);
   if (resetCode !== signUpCode) {

@@ -28,10 +28,9 @@ export function createAuthRateLimits() {
       { ...byEmail, skipSuccessfulRequests: true }),
     registerByIp: limiter(minutes(60), 10, "Too many sign-ups from your network. Try again later."),
     registerByEmail: limiter(minutes(60), 5, "Too many sign-up attempts for this email. Try again later.", byEmail),
-    // Wrong codes are also capped per code (otpConfig.maxAttempts).
+    // Wrong codes are also capped per sign-up (otpConfig.maxAttempts).
     verifyByIp: limiter(minutes(15), 30, "Too many verification attempts from your network. Try again later."),
     resendByIp: limiter(minutes(60), 10, "Too many code requests from your network. Try again later."),
-    resendByEmail: limiter(minutes(60), 5, "Too many code requests for this email. Try again later.", byEmail),
     forgotByIp: limiter(minutes(60), 10, "Too many password reset requests from your network. Try again later."),
     forgotByEmail: limiter(minutes(60), 5, "Too many password reset requests for this email. Try again later.", byEmail),
     verifyResetByIp: limiter(minutes(15), 30, "Too many code attempts from your network. Try again later."),
@@ -40,6 +39,8 @@ export function createAuthRateLimits() {
     // Only failures count, so a stolen access token cannot be used to guess the password.
     changePasswordByUser: limiter(minutes(15), 5, "Too many wrong current passwords. Try again later.",
       { ...byUser, skipSuccessfulRequests: true }),
+    // Each start stores an attempt in Redis for 10 minutes; this caps what one address can store.
+    googleStartByIp: limiter(minutes(15), 20, "Too many Google sign-in attempts from your network. Try again later."),
     refreshByIp: limiter(minutes(15), 60, "Too many refresh attempts from your network. Try again later."),
   };
 }

@@ -1,7 +1,8 @@
 import type { RequestHandler, Response } from "express";
 import type { Auth } from "googleapis";
 import type {
-  ChangePasswordInput, EmailCodeInput, EmailInput, LoginInput, RefreshInput, RegisterInput, ResetPasswordInput,
+  ChangePasswordInput, EmailCodeInput, EmailInput, LoginInput, RefreshInput, RegisterInput, RegistrationCodeInput,
+  RegistrationIdInput, ResetPasswordInput,
 } from "../schemas/auth-schemas.js";
 import type { AuthenticatedLocals, ValidatedHandler } from "../schemas/request-schemas.js";
 import type { AuthService } from "../services/auth-service.js";
@@ -17,15 +18,15 @@ class AuthController {
 
   public readonly register: ValidatedHandler<RegisterInput> = async (_req, res) => {
     const pending = await this.auth.register(res.locals.input);
-    res.status(202).json({ message: "We sent a 6-digit code to your email.", ...pending });
+    res.status(202).json({ message: "We sent a code to your email.", ...pending });
   };
 
-  public readonly resendCode: ValidatedHandler<EmailInput> = async (_req, res) => {
+  public readonly resendCode: ValidatedHandler<RegistrationIdInput> = async (_req, res) => {
     const pending = await this.auth.resendCode(res.locals.input);
     res.status(202).json({ message: "We sent a new code to your email.", ...pending });
   };
 
-  public readonly verifyRegistration: ValidatedHandler<EmailCodeInput> = async (_req, res) => {
+  public readonly verifyRegistration: ValidatedHandler<RegistrationCodeInput> = async (_req, res) => {
     res.status(201).json(await this.auth.verifyRegistration(res.locals.input));
   };
 

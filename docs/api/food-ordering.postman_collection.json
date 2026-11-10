@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Food Ordering API",
-    "description": "Run in order: Register → paste the 6-digit code from the server console into\nthe Verify body → Verify. Verify, Login, and Refresh save `accessToken` and `refreshToken` to the\nglobal variables; Me, Logout, and Refresh use them. Password reset saves `resetToken` the same way.",
+    "description": "Run in order: Register (saves `registrationId`) → paste the 8-digit code from the server console into\nthe Verify body → Verify. Verify, Login, and Refresh save `accessToken` and `refreshToken` to the\nglobal variables; Me, Logout, and Refresh use them. Password reset saves `resetToken` the same way.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -133,6 +133,17 @@
       "item": [
         {
           "name": "Register",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 202) pm.globals.set(\"registrationId\", pm.response.json().registrationId);"
+                ]
+              }
+            }
+          ],
           "request": {
             "method": "POST",
             "auth": {
@@ -196,7 +207,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"sara@example.com\",\n  \"code\": \"PASTE-CODE\"\n}",
+              "raw": "{\n  \"registrationId\": \"{{registrationId}}\",\n  \"code\": \"PASTE-CODE\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -231,7 +242,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"sara@example.com\"\n}",
+              "raw": "{\n  \"registrationId\": \"{{registrationId}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"

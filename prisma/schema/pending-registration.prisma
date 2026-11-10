@@ -1,13 +1,23 @@
-// A password sign-up waiting for its email code (in email_codes, purpose "register"). The
-// account is created only after the code is verified, so an unverified email never blocks
-// its owner.
+// A password sign-up waiting for its email code. Each sign-up is its own row, identified by
+// its random id (the registrationId the client keeps): a second sign-up for the same email
+// never changes the first, and a code verifies only the row it was sent for. The account is
+// created only after the code is verified, so an unverified email never blocks its owner.
 model PendingRegistration {
-  email        String   @id
+  id           String   @id @db.Uuid
+  email        String
   passwordHash String   @map("password_hash")
   firstName    String   @map("first_name")
   lastName     String   @map("last_name")
   phone        String?
+  // Only an HMAC of the code, keyed to this row's id.
+  codeHash     String   @map("code_hash")
+  codeSentAt   DateTime @map("code_sent_at") @db.Timestamptz(6)
+  expiresAt    DateTime @map("expires_at") @db.Timestamptz(6)
+  // Wrong codes for this sign-up, across resends.
+  attempts     Int      @default(0)
+  resends      Int      @default(0)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  @@index([email])
   @@map("pending_registrations")
 }

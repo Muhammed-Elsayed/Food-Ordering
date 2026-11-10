@@ -31,4 +31,8 @@ export class WebError extends Error {
   static TooManyRequests(message: string) {
     return new WebError(429, "TooManyRequestsError", message);
   }
+
+  static ServiceUnavailable(message: string) {
+    return new WebError(503, "ServiceUnavailableError", message);
+  }
 }

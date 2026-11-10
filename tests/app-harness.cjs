@@ -1,5 +1,5 @@
-// Loads the compiled app (dist/) with a fake Express, mocked Google responses, and an
-// in-memory database. No credentials, network, database, or ports are needed.
+// Loads the compiled app (dist/) with a fake Express, mocked Google responses, an in-memory
+// database, and an in-memory Redis. No credentials, network, database, or ports are needed.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,7 +11,7 @@ const scope = 'openid email profile';
 // Test keys replace Google's public-key lookup; the real SDK verifies the ID token.
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const certificates = { 'test-key': publicKey.export({ type: 'spki', format: 'pem' }) };
-const jwtSecret = 'test-jwt-secret';
+const jwtSecret = 'test-jwt-secret-of-at-least-32-chars';
 // The user linked to the Google account in the mocked ID token.
 const linkedUser = {
   id: '11111111-1111-4111-8111-111111111111', email: 'learner@example.com', firstName: 'Learner', lastName: 'Tester',
@@ -49,12 +49,12 @@ function createDatabase(options) {
   };
   const uniqueKeys = {
     user: [['id'], ['email'], ['googleSub']], session: [['id'], ['refreshTokenHash']],
-    pendingRegistration: [['email']], emailCode: [['email', 'purpose']],
+    pendingRegistration: [['id']], emailCode: [['email', 'purpose']],
   };
   const defaults = {
     user: () => ({ isActive: true, googleSub: null, passwordHash: null, phone: null, phoneVerified: false }),
     session: () => ({ createdAt: new Date() }),
-    pendingRegistration: () => ({}),
+    pendingRegistration: () => ({ attempts: 0, resends: 0 }),
     emailCode: () => ({ attempts: 0 }),
   };
   // Relation fields: the table they point at, whether there are many, and how rows are linked.
@@ -185,6 +185,46 @@ function createDatabase(options) {
   return { database, tables };
 }
 
+// Just enough of node-redis for the commands the app sends, with key expiry on the app's clock.
+// options.redisDown: never connects. options.redisFails: connected, but every command fails.
+function createRedis(options, clock) {
+  const keys = new Map();
+  // Like Redis: reading an expired key finds nothing (and deletes it).
+  const live = key => {
+    const entry = keys.get(key);
+    if (entry && entry.expiresAt <= clock()) keys.delete(key);
+    return keys.get(key);
+  };
+  const command = () => { if (options.redisFails) throw new Error('private redis details'); };
+  const client = {
+    isReady: false,
+    on() { return client; },
+    async connect() { client.isReady = !options.redisDown; return client; },
+    async close() { client.isReady = false; },
+    destroy() { client.isReady = false; },
+    async set(key, value, { expiration, condition } = {}) {
+      command();
+      if (condition === 'NX' && live(key)) return null;
+      keys.set(key, { value, expiresAt: expiration?.type === 'EX' ? clock() + expiration.value * 1000 : Infinity });
+      return 'OK';
+    },
+    async getDel(key) {
+      command();
+      const entry = live(key);
+      keys.delete(key);
+      return entry?.value ?? null;
+    },
+  };
+  // What tests can see: the stored keys, their values, and their remaining seconds (like TTL).
+  const view = {
+    keys: () => [...keys.keys()].filter(live),
+    get: key => live(key)?.value ?? null,
+    ttl: key => { const entry = live(key); return entry ? Math.ceil((entry.expiresAt - clock()) / 1000) : -2; },
+    set: (key, value) => keys.set(key, { value, expiresAt: Infinity }),
+  };
+  return { createClient: config => Object.assign(client, { config }), view };
+}
+
 function setup(reply = { access_token: 'private-token', id_token: 'private-id-token', token_type: 'Bearer', expires_in: 3600, scope }, options = {}) {
   const routes = new Map();
   const requests = [];
@@ -193,7 +233,10 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
   const emails = [];
   let errorHandler;
   const appMiddleware = [];
+  const settings = {};
   const app = {
+    set(name, value) { settings[name] = value; },
+    disable(name) { settings[name] = false; },
     use(path, router) {
       // Like Express: a four-argument function is the error handler; others run on every request.
       if (typeof path === 'function') {
@@ -206,6 +249,7 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
     listen() {},
   };
   const { database, tables } = createDatabase(options);
+  const redis = createRedis(options, () => now);
   class MockOAuth2 extends google.auth.OAuth2 {
     constructor(config) {
       super(config);
@@ -268,8 +312,10 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
     process: { once() {}, env: {
       OAUTH_CLIENT_ID: 'test-client', OAUTH_CLIENT_SECRET: options.missingSecret ? '' : 'test-secret',
       OAUTH_REDIRECT_URI: 'http://localhost:3000/auth/google/callback',
-      JWT_SECRET_KEY: options.missingJwtSecret ? '' : jwtSecret,
-      OTP_SECRET_KEY: options.missingOtpSecret ? '' : 'test-otp-secret',
+      JWT_SECRET_KEY: options.missingJwtSecret ? '' : options.shortSecrets ? 'short-jwt-secret' : jwtSecret,
+      OTP_SECRET_KEY: options.missingOtpSecret ? '' : options.shortSecrets ? 'short-otp-secret' : 'test-otp-secret-of-at-least-32-chars',
+      ...(options.trustProxyHops !== undefined && { TRUST_PROXY_HOPS: options.trustProxyHops }),
+      REDIS_URL: options.missingRedisUrl ? '' : 'redis://localhost:6379',
     } },
     setInterval: () => ({ unref() {} }),
   };
@@ -278,6 +324,7 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
   const packages = {
     express, googleapis: { google: { auth: { OAuth2: MockOAuth2 } }, Auth },
     'node:fs': { existsSync: () => false },
+    redis: { createClient: redis.createClient },
   };
   const modules = new Map([[path.join(dist, 'db/index.js'), { database }]]);
   function load(file) {
@@ -323,6 +370,8 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
   // Like Express 5: run handlers in order and send thrown or next(error) errors to the error handler.
   // A query string in the path becomes req.query; a repeated key becomes an array.
   async function dispatch(path, req, res) {
+    // Lets index.js finish starting first (it connects to Redis after the database).
+    await new Promise(resolve => setImmediate(resolve));
     const [pathname, search = ''] = path.split('?');
     const searchParams = new URLSearchParams(search);
     const query = Object.fromEntries([...new Set(searchParams.keys())].map(key => {
@@ -364,12 +413,12 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
   }
   const lastCode = email => {
     const line = emails.findLast(message => message.includes(`To: ${email} `));
-    return line?.match(/code is (\d{6})$/)?.[1];
+    return line?.match(/code is (\d{8})\b/)?.[1];
   };
   const register = (body, ip) => send('/auth/register', { body, ip });
   const verify = (body, ip) => send('/auth/register/verify', { body, ip });
   return {
-    login, callback, emails, lastCode, register, verify, requests, verificationRequests,
+    login, callback, emails, redis: redis.view, settings, lastCode, register, verify, requests, verificationRequests,
     get users() { return tables.user; },
     get sessions() { return tables.session; },
     get pendingRegistrations() { return tables.pendingRegistration; },
@@ -390,7 +439,7 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
     async signUp(body) {
       const pending = await register(body);
       if (pending.statusCode !== 202) return pending;
-      return verify({ email: body.email, code: lastCode(pending.body.email) });
+      return verify({ registrationId: pending.body.registrationId, code: lastCode(pending.body.email) });
     },
   };
 }

@@ -67,27 +67,36 @@ test('PostgreSQL constraints for users, sessions, pending registrations, and ema
       await tx.user.delete({ where: { id: user.id } });
       assert.equal(await tx.session.count({ where: { id: session.id } }), 0);
 
-      // Pending registrations: normalized email, real names, E.164 phone.
+      // Pending registrations: one row per sign-up (several per email), normalized email, real
+      // names, E.164 phone, hashed code, counts >= 0.
       const pending = {
-        email: `pending-${suffix}@example.invalid`, passwordHash: 'test-password-hash', firstName: 'Sara', lastName: 'Adel',
+        id: randomUUID(), email: `pending-${suffix}@example.invalid`, passwordHash: 'test-password-hash',
+        firstName: 'Sara', lastName: 'Adel', codeHash: 'd'.repeat(64), codeSentAt: new Date(), expiresAt,
       };
+      const another = () => ({ ...pending, id: randomUUID() });
       await tx.pendingRegistration.create({ data: pending });
-      const another = { ...pending, email: `another-${suffix}@example.invalid` };
+      await tx.pendingRegistration.create({ data: another() });
+      assert.equal(await tx.pendingRegistration.count({ where: { email: pending.email } }), 2);
+      assert.deepEqual(await tx.pendingRegistration.findUnique({ where: { id: pending.id }, select: { attempts: true, resends: true } }),
+        { attempts: 0, resends: 0 });
       await rejected(() => tx.pendingRegistration.create({ data: pending }));
-      await rejected(() => tx.pendingRegistration.create({ data: { ...another, email: another.email.toUpperCase() } }));
-      await rejected(() => tx.pendingRegistration.create({ data: { ...another, firstName: '  ' } }));
-      await rejected(() => tx.pendingRegistration.create({ data: { ...another, phone: '01001234567' } }));
+      await rejected(() => tx.pendingRegistration.create({ data: { ...another(), id: 'not-a-uuid' } }));
+      await rejected(() => tx.pendingRegistration.create({ data: { ...another(), email: pending.email.toUpperCase() } }));
+      await rejected(() => tx.pendingRegistration.create({ data: { ...another(), firstName: '  ' } }));
+      await rejected(() => tx.pendingRegistration.create({ data: { ...another(), phone: '01001234567' } }));
+      await rejected(() => tx.pendingRegistration.create({ data: { ...another(), codeHash: '12345678' } }));
+      await rejected(() => tx.pendingRegistration.create({ data: { ...another(), attempts: -1 } }));
+      await rejected(() => tx.pendingRegistration.create({ data: { ...another(), resends: -1 } }));
 
-      // Email codes: one per email and purpose, normalized email, hashed code, attempts >= 0.
-      const code = { email: pending.email, purpose: 'register', codeHash: 'd'.repeat(64), codeSentAt: new Date(), expiresAt };
+      // Email codes (password reset only): one per email and purpose, normalized email, hashed code, attempts >= 0.
+      const code = { email: pending.email, purpose: 'password_reset', codeHash: 'd'.repeat(64), codeSentAt: new Date(), expiresAt };
       await tx.emailCode.create({ data: code });
-      await tx.emailCode.create({ data: { ...code, purpose: 'password_reset' } });
-      assert.equal((await tx.emailCode.findUnique({ where: { email_purpose: { email: code.email, purpose: 'register' } } })).attempts, 0);
+      assert.equal((await tx.emailCode.findUnique({ where: { email_purpose: { email: code.email, purpose: 'password_reset' } } })).attempts, 0);
       await rejected(() => tx.emailCode.create({ data: code }));
-      await rejected(() => tx.emailCode.create({ data: { ...code, purpose: 'unknown' } }));
-      await rejected(() => tx.emailCode.create({ data: { ...code, email: another.email.toUpperCase() } }));
-      await rejected(() => tx.emailCode.create({ data: { ...code, email: another.email, codeHash: '123456' } }));
-      await rejected(() => tx.emailCode.create({ data: { ...code, email: another.email, attempts: -1 } }));
+      await rejected(() => tx.emailCode.create({ data: { ...code, email: `x-${code.email}`, purpose: 'register' } }));
+      await rejected(() => tx.emailCode.create({ data: { ...code, email: pending.email.toUpperCase() } }));
+      await rejected(() => tx.emailCode.create({ data: { ...code, email: `x-${code.email}`, codeHash: '123456' } }));
+      await rejected(() => tx.emailCode.create({ data: { ...code, email: `x-${code.email}`, attempts: -1 } }));
       throw marker;
     }, { timeout: 10_000 }), error => error === marker);
   } finally {

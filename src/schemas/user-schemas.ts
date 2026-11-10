@@ -36,3 +36,10 @@ export interface NewPendingRegistration {
   lastName: string;
   phone: string | null;
 }
+
+// Outcome of asking for a new sign-up code.
+export type ResendResult =
+  | { status: "sent"; email: string }
+  | { status: "missing" }
+  | { status: "limit" }
+  | { status: "wait"; seconds: number };

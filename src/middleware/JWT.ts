@@ -1,6 +1,6 @@
 import type { RequestHandler } from "express";
 import jwt from "jsonwebtoken";
-import { jwtConfig, passwordResetConfig } from "../config/index.js";
+import { jwtConfig, minSecretLength, passwordResetConfig } from "../config/index.js";
 import type { AccessTokenPayload, PasswordResetTokenPayload } from "../schemas/token-schemas.js";
 import { sessionService } from "../services/session-service.js";
 import { WebError } from "../utilities/web-errors.js";
@@ -10,8 +10,9 @@ const accessAudience = "access";
 const passwordResetAudience = "password-reset";
 
 const secretKey = () => {
-  if (!jwtConfig.secretKey) {
-    throw new WebError(503, "MissingConfigError", "Set JWT_SECRET_KEY in .env, then restart.");
+  if (!jwtConfig.secretKey || jwtConfig.secretKey.length < minSecretLength) {
+    throw new WebError(503, "MissingConfigError",
+      `Set JWT_SECRET_KEY in .env to a random value of at least ${minSecretLength} characters, then restart.`);
   }
   return jwtConfig.secretKey;
 };

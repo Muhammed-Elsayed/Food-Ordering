@@ -61,15 +61,10 @@ test('one email gets 5 sign-up attempts per hour, from any network', async () =>
   assertLimited(await app.register(registration, ip(5)));
 });
 
-test('one email gets 5 code resends per hour, from any network', async () => {
+test('one network gets 10 code resends per hour (each sign-up also has its own cap of 3)', async () => {
   const app = setup(undefined, { users: [] });
-  await app.register(registration);
-  for (let n = 1; n <= 5; n++) {
-    app.advance(61);
-    assert.equal((await app.resend({ email: registration.email }, ip(n))).statusCode, 202);
-  }
-  app.advance(61);
-  const res = await app.resend({ email: registration.email }, ip(6));
+  for (let n = 1; n <= 10; n++) assert.equal((await app.resend({ registrationId: 'not-a-uuid' })).statusCode, 400);
+  const res = await app.resend({ registrationId: 'not-a-uuid' });
   assertLimited(res);
-  assert.match(res.body.message, /code requests for this email/);
+  assert.match(res.body.message, /code requests from your network/);
 });

@@ -10,16 +10,18 @@ TypeScript, Prisma 7, and PostgreSQL.
 
 - **Continue with Google**: OpenID Connect with PKCE, state, nonce, and a browser-bound
   cookie. The first login creates the account.
-- **Email and password sign-up** confirmed with a 6-digit code sent by email. The account
+- **Email and password sign-up** confirmed with an 8-digit code sent by email. The account
   exists only after the code is verified, so nobody can claim someone else's email.
 - **Change password** while logged in: keeps the current device signed in, signs out the
   others, and emails the owner.
-- **Forgot password**: a 6-digit code by email, exchanged for a single-use reset token. The
+- **Forgot password**: an 8-digit code by email, exchanged for a single-use reset token. The
   answer never reveals whether an email has an account, and a reset signs out every device.
 - **Sessions on multiple devices**: 15-minute access tokens and 1-day refresh tokens that
   rotate on every use. Logout signs out every device.
 - **One login method per account**: an email registered with Google can't log in with a
   password, and the other way round. The API tells the client which method to use.
+- **Works on several servers**: pending Google logins live in Redis, so any server can
+  finish a login that another one started.
 - **Abuse protection**: per-IP and per-email rate limits, argon2id password hashing, and
   login responses that take as long for unknown emails as for wrong passwords.
 - **Restaurants and menus**: categories, restaurants with opening hours and an open/closed
@@ -34,6 +36,7 @@ TypeScript, Prisma 7, and PostgreSQL.
 
 - Node.js 22 or later
 - PostgreSQL 14 or later
+- Redis 6.2 or later (only for Continue with Google)
 - A Google Cloud OAuth client of type **Web application** (only for Continue with Google)
 
 ### Setup
@@ -50,15 +53,41 @@ npm run dev             # http://localhost:3000
 Create an empty PostgreSQL database first and put its URL in `.env`. See
 [prisma/README.md](prisma/README.md) for database details.
 
+For Redis, the quickest local option is Docker:
+
+```bash
+docker run -d --name food-redis -p 6379:6379 redis:7   # once; then `docker start food-redis`
+docker exec -it food-redis redis-cli                     # look inside
+```
+
+### What is stored in Redis
+
+Only Google login attempts, for now. `GET /auth/google` stores the attempt's secrets (PKCE
+code verifier, nonce, and the browser-binding value also kept in a cookie) as
+`oauth:<state>` with a 10-minute TTL, and the callback reads and deletes them in one
+`GETDEL`. Any server can therefore handle the callback, and an attempt can be used once.
+
+Redis holds the only copy of these keys, so it must not evict them before they expire: set
+`maxmemory-policy` to `noeviction` (the default of a self-hosted Redis). The `volatile-*`
+policies evict exactly the keys that have a TTL, which includes these, and ElastiCache's
+default is `volatile-lru`, so set `noeviction` in its parameter group. With `noeviction`, a
+full Redis refuses new writes and Google login answers `503`. Saving to disk is not needed:
+if Redis restarts, people who were in the middle of a Google login start again.
+
+The API starts without Redis. While Redis is unreachable, `GET /auth/google` and its
+callback answer `503` and the client keeps reconnecting; everything else works.
+
 ### Environment variables
 
 | Variable | Required | Description |
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string |
-| `JWT_SECRET_KEY` | yes | Signs access tokens. Use a long random value |
-| `OTP_SECRET_KEY` | yes | Keys the hashes of email codes. Use a different long random value |
+| `JWT_SECRET_KEY` | yes | Signs access tokens. A random value of at least 32 characters |
+| `OTP_SECRET_KEY` | yes | Keys the hashes of email codes. A different random value of at least 32 characters |
 | `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET` | for Google | From your Google OAuth client |
+| `REDIS_URL` | for Google | e.g. `redis://localhost:6379`. Use `rediss://` for TLS (ElastiCache in transit encryption) |
 | `OAUTH_REDIRECT_URI` | no | Defaults to `http://localhost:3000/auth/google/callback`; register the same URL with Google |
+| `TRUST_PROXY_HOPS` | no | Proxies in front of the API, e.g. `1` behind one AWS load balancer. Defaults to `0`. Rate limits use the client IP this gives; a number too high lets clients pick their own IP |
 | `PORT` | no | Defaults to `3000` |
 
 Generate a random secret with:
@@ -85,9 +114,9 @@ sometimes with more fields such as `fields`, `signInMethod`, or `attemptsLeft`.
 | `GET /health` | | | `200 { status: "ok" }` |
 | `GET /auth/google` | | | Redirects to Google |
 | `GET /auth/google/callback` | | | `201` new account or `200`, with a session |
-| `POST /auth/register` | | `email, password, firstName, lastName, phone?` | `202`, code emailed |
-| `POST /auth/register/verify` | | `email, code` | `201` with a session |
-| `POST /auth/register/resend` | | `email` | `202`, new code emailed |
+| `POST /auth/register` | | `email, password, firstName, lastName, phone?` | `202 { registrationId, ... }`, code emailed |
+| `POST /auth/register/verify` | | `registrationId, code` | `201` with a session |
+| `POST /auth/register/resend` | | `registrationId` | `202`, new code emailed |
 | `POST /auth/login` | | `email, password` | `200` with a session |
 | `POST /auth/password/change` | Bearer | `currentPassword, newPassword` | `204`, other devices signed out |
 | `POST /auth/password/forgot` | | `email` | Always `202`; code emailed to password accounts |
@@ -123,9 +152,18 @@ again.
 
 ### Sign-up with email
 
-1. `POST /auth/register`. The server emails a 6-digit code that is valid for 10 minutes.
-2. `POST /auth/register/verify` with the code. Five wrong codes end that code.
-3. If the code didn't arrive or expired, `POST /auth/register/resend` (once a minute).
+1. `POST /auth/register`. The server emails an 8-digit code that is valid for 10 minutes and
+   returns a `registrationId`. The client keeps it in memory for the next steps; it never
+   comes from a link.
+2. `POST /auth/register/verify` with `{ registrationId, code }`. Five wrong codes end the
+   sign-up.
+3. If the code didn't arrive or expired, `POST /auth/register/resend` with `{ registrationId }`
+   (once a minute, 3 times per sign-up, within an hour of registering).
+
+Each sign-up is separate. Registering the same email again starts another sign-up and never
+changes the first, and a code verifies only the sign-up it was sent for. So nobody can swap
+in their own password while the owner waits for the code. Once one sign-up is verified, the
+others for that email are deleted.
 
 Passwords need 8 to 128 characters. Phone numbers are optional and use international
 format, for example `+201001234567`.
@@ -140,7 +178,7 @@ clients don't mistake it for an expired token). Google accounts get `409`.
 ### Forgot password
 
 1. `POST /auth/password/forgot`. Always answers `202` with the same body. Password accounts get
-   a 6-digit code valid for 10 minutes; Google accounts get a reminder to use Google. Asking
+   an 8-digit code valid for 10 minutes; Google accounts get a reminder to use Google. Asking
    again within a minute sends nothing new.
 2. `POST /auth/password/verify-code` with the code. Any failure returns the same `400`; five
    wrong codes end the code. Success returns a `resetToken` valid for 10 minutes.
@@ -172,18 +210,19 @@ Over a limit, the API returns `429` with a `Retry-After` header.
 | --- | --- | --- |
 | `POST /auth/login` | 20 per 15 min | 5 failed per 15 min |
 | `POST /auth/register` | 10 per hour | 5 per hour |
-| `POST /auth/register/verify` | 30 per 15 min | 5 wrong codes per code |
-| `POST /auth/register/resend` | 10 per hour | 5 per hour |
+| `POST /auth/register/verify` | 30 per 15 min | 5 wrong codes per sign-up |
+| `POST /auth/register/resend` | 10 per hour | 3 per sign-up |
 | `POST /auth/password/change` | 20 per 15 min | 5 wrong current passwords per 15 min (per user) |
 | `POST /auth/password/forgot` | 10 per hour | 5 per hour |
 | `POST /auth/password/verify-code` | 30 per 15 min | 5 wrong codes per code |
 | `POST /auth/password/reset` | 10 per 15 min | |
 | `POST /auth/refresh` | 60 per 15 min | |
+| `GET /auth/google` | 20 per 15 min | |
 
 ## Tests
 
 ```bash
-npm test          # unit and API tests, no database or network needed
+npm test          # unit and API tests, no database, Redis, or network needed
 npm run test:db   # database constraint tests against DATABASE_URL (rolled back)
 ```
 

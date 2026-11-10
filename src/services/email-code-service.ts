@@ -6,7 +6,8 @@ import { codeMatches, createCode, hashCode } from "../utilities/otp.js";
 
 const secondsFromNow = (seconds: number) => new Date(Date.now() + seconds * 1000);
 
-// One code per email and purpose: sending replaces the previous code and its attempts.
+// Password-reset codes (sign-up codes live on their pending registration). One code per email
+// and purpose: sending replaces the previous code and its attempts.
 export class EmailCodeService {
   constructor(private readonly db: Database, private readonly email: EmailSender) {}
 
@@ -24,7 +25,7 @@ export class EmailCodeService {
       expiresAt: secondsFromNow(otpConfig.codeExpiresIn), attempts: 0,
     };
     await this.db.client.emailCode.upsert({ where: key, create: { email, purpose, ...fields }, update: fields });
-    await this.email.sendCode(email, purpose, code);
+    await this.email.sendPasswordResetCode(email, code);
     return 0;
   }
 

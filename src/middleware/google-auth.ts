@@ -1,11 +1,15 @@
 import type { RequestHandler } from "express";
 import { google, Auth } from "googleapis";
 import { randomBytes } from "node:crypto";
-import type { GoogleAuthConfig, VerifiedIdentityHandler } from "../schemas/google-auth-schemas.js";
+import type {
+  GoogleAuthConfig, OAuthAttempt, OAuthAttemptStore, VerifiedIdentityHandler,
+} from "../schemas/google-auth-schemas.js";
+import { WebError } from "../utilities/web-errors.js";
 
-// Create once per app so login and callback share the same pending attempts.
+// Pending attempts live in the shared store (Redis), so the callback may reach any server.
 export function createGoogleAuthHandlers(
-  { clientId, clientSecret, redirectUri }: GoogleAuthConfig, onVerifiedIdentity: VerifiedIdentityHandler,
+  { clientId, clientSecret, redirectUri, attemptExpiresIn }: GoogleAuthConfig,
+  onVerifiedIdentity: VerifiedIdentityHandler, attempts: OAuthAttemptStore,
 ) {
   const oidcScopes = ["openid", "email", "profile"];
   const oauth = new google.auth.OAuth2({
@@ -13,22 +17,11 @@ export function createGoogleAuthHandlers(
     transporterOptions: { timeout: 10_000, maxRedirects: 0 },
   });
 
-  const lifetime = 10 * 60 * 1000;
   const cookieName = "oauth_browser";
   const cookieOptions = {
     httpOnly: true, sameSite: "lax" as const,
     secure: new URL(redirectUri).protocol === "https:", path: "/auth",
   };
-  const attempts = new Map<string, {
-    codeVerifier: string; browserBinding: string; nonce: string; expiresAt: number;
-  }>();
-  const cleanup = setInterval(() => {
-    for (const [state, attempt] of attempts) {
-      if (attempt.expiresAt <= Date.now()) attempts.delete(state);
-    }
-  }, 60_000);
-  cleanup.unref();
-
   const authMiddleware: RequestHandler = (_req, res, next) => {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     if (!clientId || !clientSecret) {
@@ -38,38 +31,49 @@ export function createGoogleAuthHandlers(
     next();
   };
 
-  const startGoogleAuthorization: RequestHandler = async (_req, res) => {
+  const startGoogleAuthorization: RequestHandler = async (_req, res, next) => {
     try {
       const { codeVerifier, codeChallenge } = await oauth.generateCodeVerifierAsync();
       const state = randomBytes(32).toString("base64url");
       const browserBinding = randomBytes(32).toString("base64url");
       // Binds the returned ID token to this attempt.
       const nonce = randomBytes(32).toString("base64url");
-      attempts.set(state, { codeVerifier, browserBinding, nonce, expiresAt: Date.now() + lifetime });
-      res.cookie(cookieName, browserBinding, { ...cookieOptions, maxAge: lifetime });
+      await attempts.save(state, { codeVerifier, browserBinding, nonce });
+      res.cookie(cookieName, browserBinding, { ...cookieOptions, maxAge: attemptExpiresIn * 1000 });
       res.redirect(oauth.generateAuthUrl({
         scope: oidcScopes, prompt: "select_account", state, nonce,
         code_challenge: codeChallenge, code_challenge_method: Auth.CodeChallengeMethod.S256,
       }));
-    } catch {
+    } catch (error) {
+      // Redis unavailable or not configured: a 503 with a safe message.
+      if (error instanceof WebError) {
+        next(error);
+        return;
+      }
       res.status(500).json({ message: "Could not start authorization. Try again." });
     }
   };
 
-  const handleGoogleCallback: RequestHandler = async (req, res) => {
+  const handleGoogleCallback: RequestHandler = async (req, res, next) => {
     const state = typeof req.query.state === "string" ? req.query.state : undefined;
-    const attempt = state ? attempts.get(state) : undefined;
+    let attempt: OAuthAttempt | null = null;
+    try {
+      // Taking the attempt also deletes it, so a callback can never be replayed, even a
+      // rejected one below (the user then starts again).
+      if (state) attempt = await attempts.take(state);
+    } catch (error) {
+      next(error);
+      return;
+    }
     const browserBinding = req.headers.cookie?.split(";")
       .map((cookie) => cookie.trim())
       .find((cookie) => cookie.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
 
-    if (!state || !attempt || attempt.expiresAt <= Date.now() ||
-        browserBinding !== attempt.browserBinding) {
+    // Expired attempts are already gone: Redis deletes each key when its TTL runs out.
+    if (!attempt || browserBinding !== attempt.browserBinding) {
       res.status(400).json({ message: "Invalid or expired attempt. Start again at /auth/google." });
       return;
     }
-    // Consume once before exchanging the code so callbacks cannot be replayed.
-    attempts.delete(state);
     res.clearCookie(cookieName, cookieOptions);
     const code = typeof req.query.code === "string" ? req.query.code : undefined;
     if (req.query.error !== undefined || !code) {

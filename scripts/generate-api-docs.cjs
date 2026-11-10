@@ -70,6 +70,12 @@ const missingConfig = key => ({
 });
 const sessionResponse = description => ({ description, content: json(ref('AuthSession'), { session }) });
 const body = (schema, example) => ({ required: true, content: json(ref(schema), { example }) });
+const registrationId = 'f13d2acc-5fb7-4244-b958-fdf53f324f7b';
+const signUpResponse = message => ({
+  description: 'Code sent. In development it is printed to the server console. Keep `registrationId` for verify and resend.',
+  content: json(ref('SignUpStarted'), { codeSent: { message, registrationId, email: 'sara@example.com', expiresIn: 600 } }),
+});
+const signUpExpired = err('BadRequestError', 'This sign-up has expired. Register again.');
 const pendingResponse = message => ({
   description: 'Code sent. In development it is printed to the server console.',
   content: json(ref('CodeSent'), { codeSent: { message, email: 'sara@example.com', expiresIn: 600 } }),
@@ -100,7 +106,7 @@ const openapi = {
   servers: [{ url: 'http://localhost:3000', description: 'Local development' }],
   tags: [
     { name: 'Health', description: 'Is the server up?' },
-    { name: 'Sign-up', description: 'Email and password sign-up, confirmed with a 6-digit code.' },
+    { name: 'Sign-up', description: 'Email and password sign-up, confirmed with an 8-digit code.' },
     { name: 'Login and sessions', description: 'Password login, refresh, logout, and the current user.' },
     {
       name: 'Password',
@@ -121,8 +127,10 @@ const openapi = {
       post: {
         tags: ['Sign-up'], summary: 'Start sign-up', operationId: 'register', security: [],
         description: [
-          'Validates the details and emails a 6-digit code (valid 10 minutes). No account exists until',
-          '`/auth/register/verify` succeeds. Registering again with the same email replaces the waiting sign-up.',
+          'Validates the details and emails an 8-digit code (valid 10 minutes). No account exists until',
+          '`/auth/register/verify` succeeds. Returns a `registrationId`: the client keeps it (in memory, never',
+          'from a URL) and sends it to verify and resend. Each sign-up is separate: registering the same email',
+          'again starts another sign-up and never changes this one, and a code only verifies its own sign-up.',
           '',
           'Rate limits: 10 per hour per IP, 5 per hour per email.',
         ].join('\n'),
@@ -130,7 +138,7 @@ const openapi = {
           email: 'sara@example.com', password: 'correct horse battery', firstName: 'Sara', lastName: 'Adel', phone: '+201001234567',
         }),
         responses: {
-          202: pendingResponse('We sent a 6-digit code to your email.'),
+          202: signUpResponse('We sent a code to your email.'),
           400: validation({
             email: 'Enter a valid email address.', password: 'Use 8 to 128 characters.',
             firstName: 'Enter 1 to 50 characters.', lastName: 'Enter 1 to 50 characters.',
@@ -152,22 +160,23 @@ const openapi = {
       post: {
         tags: ['Sign-up'], summary: 'Verify the code and create the account', operationId: 'verifyRegistration', security: [],
         description: [
-          'Creates the account with `emailVerified: true` and logs it in. Five wrong codes end the code;',
-          'ask for a new one with `/auth/register/resend`.',
+          'Creates the account with the details of this sign-up, `emailVerified: true`, and logs it in. Any',
+          'other sign-up for the same email is deleted. Five wrong codes end the sign-up (resending does not',
+          'reset the count). An expired code can be replaced with `/auth/register/resend`.',
           '',
           'Rate limit: 30 per 15 minutes per IP.',
         ].join('\n'),
-        requestBody: body('VerifyRequest', { email: 'sara@example.com', code: '123456' }),
+        requestBody: body('VerifyRegistrationRequest', { registrationId, code: '55119846' }),
         responses: {
           201: sessionResponse('Account created and logged in.'),
           400: {
-            description: 'Invalid body, wrong or expired code, or no sign-up waiting.',
+            description: 'Invalid body, wrong or expired code, or the sign-up expired (also for unknown ids).',
             content: json({ anyOf: [ref('ValidationError'), ref('WrongCodeError'), ref('Error')] }, {
               wrongCode: err('BadRequestError', 'The code is wrong.', { attemptsLeft: 4 }),
               expired: err('BadRequestError', 'This code has expired. Ask for a new one.'),
-              tooManyWrongCodes: err('BadRequestError', 'Too many wrong codes. Ask for a new one.'),
-              noSignUp: err('BadRequestError', 'No sign-up is waiting for this email. Register again.'),
-              invalidFields: err('BadRequestError', 'Some fields are invalid.', { fields: { code: 'Enter the 6-digit code from the email.' } }),
+              tooManyWrongCodes: err('BadRequestError', 'Too many wrong codes. Register again.'),
+              signUpExpired,
+              invalidFields: err('BadRequestError', 'Some fields are invalid.', { fields: { code: 'Enter the 8-digit code from the email.' } }),
             }),
           },
           409: {
@@ -183,21 +192,28 @@ const openapi = {
     '/auth/register/resend': {
       post: {
         tags: ['Sign-up'], summary: 'Send a new code', operationId: 'resendCode', security: [],
-        description: 'Replaces the code and resets the wrong-code count. Allowed once every 60 seconds.\n\nRate limits: 10 per hour per IP, 5 per hour per email.',
-        requestBody: body('EmailRequest', { email: 'sara@example.com' }),
+        description: [
+          'Replaces the code of this sign-up (the wrong-code count carries over). Allowed once every 60 seconds,',
+          'at most 3 times per sign-up, while the sign-up is less than an hour old.',
+          '',
+          'Rate limit: 10 per hour per IP.',
+        ].join('\n'),
+        requestBody: body('RegistrationIdRequest', { registrationId }),
         responses: {
-          202: pendingResponse('We sent a new code to your email.'),
+          202: signUpResponse('We sent a new code to your email.'),
           400: {
-            description: 'Invalid email, or no sign-up waiting.',
+            description: 'Invalid registrationId, or the sign-up expired (also for unknown ids).',
             content: json({ anyOf: [ref('ValidationError'), ref('Error')] }, {
-              noSignUp: err('BadRequestError', 'No sign-up is waiting for this email. Register again.'),
+              signUpExpired,
+              invalidFields: err('BadRequestError', 'Some fields are invalid.', { fields: { registrationId: 'Send the registrationId returned when you registered.' } }),
             }),
           },
           429: {
-            description: 'Asked again within 60 seconds, or rate limited.', headers: rateLimitHeaders,
+            description: 'Asked again within 60 seconds, 3 codes already resent, or rate limited.', headers: rateLimitHeaders,
             content: json(ref('Error'), {
               cooldown: err('TooManyRequestsError', 'Wait 42 seconds before asking for another code.'),
-              rateLimited: err('TooManyRequestsError', 'Too many code requests for this email. Try again later.'),
+              noMoreCodes: err('TooManyRequestsError', 'No more codes for this sign-up. Register again.'),
+              rateLimited: err('TooManyRequestsError', 'Too many code requests from your network. Try again later.'),
             }),
           },
         },
@@ -255,7 +271,7 @@ const openapi = {
         tags: ['Password'], summary: 'Email a reset code', operationId: 'forgotPassword', security: [],
         description: [
           'Always answers 202 with the same body, so it never reveals which emails have accounts.',
-          'Active password accounts get a 6-digit code (valid 10 minutes); Google accounts get a reminder to',
+          'Active password accounts get an 8-digit code (valid 10 minutes); Google accounts get a reminder to',
           'use Continue with Google; unknown or disabled accounts get nothing. Asking again within 60 seconds',
           'sends nothing new: use the code already sent.',
           '',
@@ -278,7 +294,7 @@ const openapi = {
           '',
           'Rate limit: 30 per 15 minutes per IP.',
         ].join('\n'),
-        requestBody: body('VerifyRequest', { email: 'sara@example.com', code: '123456' }),
+        requestBody: body('VerifyRequest', { email: 'sara@example.com', code: '55119846' }),
         responses: {
           200: {
             description: 'Code accepted. Send the reset token to `/auth/password/reset` within 10 minutes.',
@@ -288,7 +304,7 @@ const openapi = {
             description: 'The code is not valid, or the body is invalid.',
             content: json({ anyOf: [ref('ValidationError'), ref('Error')] }, {
               invalidCode: err('BadRequestError', 'This code is wrong or has expired.'),
-              invalidFields: err('BadRequestError', 'Some fields are invalid.', { fields: { code: 'Enter the 6-digit code from the email.' } }),
+              invalidFields: err('BadRequestError', 'Some fields are invalid.', { fields: { code: 'Enter the 8-digit code from the email.' } }),
             }),
           },
           429: tooMany('Too many code attempts from your network. Try again later.'),
@@ -447,7 +463,15 @@ const openapi = {
         responses: {
           302: { description: 'Redirect to Google.', headers: { Location: { schema: { type: 'string', format: 'uri' } } } },
           500: { description: 'Could not start.', content: json(ref('MessageError'), { failed: { message: 'Could not start authorization. Try again.' } }) },
-          503: { description: 'Google client not configured.', content: json(ref('MessageError'), { missing: { message: 'Set OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET in .env, then restart.' } }) },
+          429: tooMany('Too many Google sign-in attempts from your network. Try again later.'),
+          503: {
+            description: 'Google client or Redis not configured, or Redis unreachable.',
+            content: json({ oneOf: [ref('MessageError'), ref('Error')] }, {
+              missing: { message: 'Set OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET in .env, then restart.' },
+              noRedis: err('MissingConfigError', 'Set REDIS_URL in .env, then restart.'),
+              redisDown: err('ServiceUnavailableError', 'This feature is unavailable right now. Try again shortly.'),
+            }),
+          },
         },
       },
     },
@@ -468,6 +492,7 @@ const openapi = {
           403: { description: 'New account, but the Google email is not verified; or the account is disabled.', content: json(ref('Error'), { emailNotVerified: err('ForbiddenError', "Your Google account's email is not verified, so it cannot be used to create an account."), disabled: err('ForbiddenError', 'This account is disabled.') }) },
           409: { description: 'The email belongs to another account.', content: json(ref('ConflictError'), { password: err('ConflictError', 'This email is registered with a password. Log in with your email and password.', { signInMethod: 'password' }) }) },
           502: { description: 'Token exchange with Google failed.', content: json(ref('MessageError'), { failed: { message: 'Token exchange failed. Check the client settings and start again at /auth/google.' } }) },
+          503: { description: 'Redis unreachable.', content: json(ref('Error'), { redisDown: err('ServiceUnavailableError', 'This feature is unavailable right now. Try again shortly.') }) },
         },
       },
     },
@@ -500,6 +525,22 @@ const openapi = {
         },
       },
       MeResponse: { type: 'object', required: ['user'], properties: { user: ref('User') } },
+      SignUpStarted: {
+        type: 'object', required: ['message', 'registrationId', 'email', 'expiresIn'],
+        properties: {
+          message: { type: 'string' },
+          registrationId: { type: 'string', format: 'uuid', description: 'Identifies this sign-up. Send it to verify and resend.' },
+          email: { type: 'string', format: 'email', description: 'Normalized (trimmed, lowercase).' },
+          expiresIn: { type: 'integer', description: 'Code lifetime in seconds.', example: 600 },
+        },
+      },
+      VerifyRegistrationRequest: {
+        type: 'object', required: ['registrationId', 'code'],
+        properties: { registrationId: { type: 'string', format: 'uuid' }, code: { type: 'string', pattern: '^[0-9]{8}$' } },
+      },
+      RegistrationIdRequest: {
+        type: 'object', required: ['registrationId'], properties: { registrationId: { type: 'string', format: 'uuid' } },
+      },
       CodeSent: {
         type: 'object', required: ['message', 'email', 'expiresIn'],
         properties: {
@@ -520,7 +561,7 @@ const openapi = {
       },
       VerifyRequest: {
         type: 'object', required: ['email', 'code'],
-        properties: { email: { type: 'string', format: 'email' }, code: { type: 'string', pattern: '^[0-9]{6}$' } },
+        properties: { email: { type: 'string', format: 'email' }, code: { type: 'string', pattern: '^[0-9]{8}$' } },
       },
       EmailRequest: { type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email' } } },
       LoginRequest: {
@@ -710,7 +751,7 @@ const collection = {
   info: {
     name: 'Food Ordering API',
     description: [
-      'Run in order: Register → paste the 6-digit code from the server console into',
+      'Run in order: Register (saves `registrationId`) → paste the 8-digit code from the server console into',
       'the Verify body → Verify. Verify, Login, and Refresh save `accessToken` and `refreshToken` to the',
       'global variables; Me, Logout, and Refresh use them. Password reset saves `resetToken` the same way.',
     ].join('\n'),
@@ -734,9 +775,12 @@ const collection = {
         request('Register', 'POST', '/auth/register', {
           body: { ...account, firstName: 'Sara', lastName: 'Adel', phone: '+201001234567' },
           description: 'The code is printed in the server console. Paste it into the Verify body.',
+          tests: ['if (pm.response.code === 202) pm.globals.set("registrationId", pm.response.json().registrationId);'],
         }),
-        request('Verify code', 'POST', '/auth/register/verify', { body: { email: account.email, code: 'PASTE-CODE' }, tests: saveTokens }),
-        request('Resend code', 'POST', '/auth/register/resend', { body: { email: account.email } }),
+        request('Verify code', 'POST', '/auth/register/verify', {
+          body: { registrationId: '{{registrationId}}', code: 'PASTE-CODE' }, tests: saveTokens,
+        }),
+        request('Resend code', 'POST', '/auth/register/resend', { body: { registrationId: '{{registrationId}}' } }),
       ],
     },
     {

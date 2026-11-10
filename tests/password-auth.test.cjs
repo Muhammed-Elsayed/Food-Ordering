@@ -8,7 +8,8 @@ const registration = {
   email: ' Cook@Example.com ', password, firstName: ' Sara ', lastName: 'Adel', phone: '+20 (100) 123-4567',
 };
 const email = 'cook@example.com';
-const wrongCode = code => (code === '000000' ? '111111' : '000000');
+const wrongCode = code => (code === '00000000' ? '11111111' : '00000000');
+const unknownId = '0f0e0d0c-0b0a-4908-8706-050403020100';
 
 test('register emails a code and creates the account only once the code is verified', async () => {
   const app = setup(undefined, { users: [] });
@@ -19,15 +20,16 @@ test('register emails a code and creates the account only once the code is verif
   assert.equal(app.users.length, 0);
 
   const code = app.lastCode(email);
-  assert.match(code, /^\d{6}$/);
+  assert.match(code, /^\d{8}$/);
   const [pending] = app.pendingRegistrations;
-  const [emailCode] = app.emailCodes;
+  assert.equal(res.body.registrationId, pending.id);
+  assert.match(pending.id, /^[0-9a-f-]{36}$/);
   assert.match(pending.passwordHash, /^\$argon2id\$/);
-  assert.equal(emailCode.purpose, 'register');
-  assert.match(emailCode.codeHash, /^[0-9a-f]{64}$/);
-  assert.doesNotMatch(JSON.stringify([res.body, pending, emailCode]), new RegExp(`${code}|${password}`));
+  assert.match(pending.codeHash, /^[0-9a-f]{64}$/);
+  assert.equal(app.emailCodes.length, 0);
+  assert.doesNotMatch(JSON.stringify([res.body, pending]), new RegExp(`${code}|${password}`));
 
-  const verified = await app.verify({ email: registration.email, code });
+  const verified = await app.verify({ registrationId: res.body.registrationId, code });
   assert.equal(verified.statusCode, 201);
   const [created] = app.users;
   assert.deepEqual({ ...verified.body.user }, {
@@ -37,7 +39,6 @@ test('register emails a code and creates the account only once the code is verif
   assert.equal(created.passwordHash, pending.passwordHash);
   assert.equal(created.googleSub, null);
   assert.equal(app.pendingRegistrations.length, 0);
-  assert.equal(app.emailCodes.length, 0);
   assert.equal(verified.body.expiresIn, 900);
   assert.equal(verified.body.refreshTokenExpiresIn, 86400);
   assert.equal(typeof verified.body.refreshToken, 'string');
@@ -45,6 +46,15 @@ test('register emails a code and creates the account only once the code is verif
   assert.equal(payload.sub, created.id);
   assert.equal(payload.sid, app.sessions[0].id);
   assert.equal((await app.me(`Bearer ${verified.body.accessToken}`)).statusCode, 200);
+});
+
+test('the code email says when the sign-up started and that we never ask for the code', async () => {
+  const app = setup(undefined, { users: [] });
+  await app.register(registration);
+  const [line] = app.emails;
+  assert.match(line, /sign-up started on \d{1,2} \w{3}, \d{2}:\d{2} \(Cairo time\)/);
+  assert.match(line, /Only enter it on the screen where you signed up/);
+  assert.match(line, /will never ask you for this code/);
 });
 
 test('phone is optional at registration', async () => {
@@ -84,60 +94,139 @@ test('an email registered either way cannot be registered again, and no code is 
   assert.equal(googleApp.pendingRegistrations.length, 0);
 });
 
-test('wrong codes count down, and the fifth ends the code', async () => {
+// The audit's account takeover: a second sign-up used to overwrite the password behind the
+// code the owner had already received.
+test('a second sign-up for the same email cannot change the owner\'s sign-up', async () => {
   const app = setup(undefined, { users: [] });
-  await app.register(registration);
+  const owner = await app.register(registration, '198.51.100.1');
+  const ownerCode = app.lastCode(email);
+  const attacker = await app.register({ ...registration, password: 'attacker password' }, '203.0.113.66');
+  assert.equal(attacker.statusCode, 202);
+  const attackerCode = app.lastCode(email);
+  assert.notEqual(attacker.body.registrationId, owner.body.registrationId);
+  assert.equal(app.pendingRegistrations.length, 2);
+
+  // Each code verifies only its own sign-up (the owner may type the wrong email's code).
+  if (attackerCode !== ownerCode) {
+    const mixedUp = await app.verify({ registrationId: owner.body.registrationId, code: attackerCode });
+    assert.equal(mixedUp.statusCode, 400);
+    assert.match(mixedUp.body.message, /wrong/);
+  }
+  const verified = await app.verify({ registrationId: owner.body.registrationId, code: ownerCode }, '198.51.100.1');
+  assert.equal(verified.statusCode, 201);
+
+  assert.equal((await app.passwordLogin({ email, password: 'attacker password' }, '203.0.113.66')).statusCode, 401);
+  assert.equal((await app.passwordLogin({ email, password }, '198.51.100.1')).statusCode, 200);
+  // Every other sign-up for the email is gone, so the attacker's can never finish.
+  assert.equal(app.pendingRegistrations.length, 0);
+  const late = await app.verify({ registrationId: attacker.body.registrationId, code: attackerCode });
+  assert.equal(late.statusCode, 400);
+  assert.match(late.body.message, /expired/);
+  assert.equal(app.users.length, 1);
+});
+
+test('a code from another email\'s sign-up does not work', async () => {
+  const app = setup(undefined, { users: [] });
+  const first = await app.register(registration);
+  await app.register({ ...registration, email: 'other@example.com' });
+  const otherCode = app.lastCode('other@example.com');
+  if (otherCode !== app.lastCode(email)) {
+    assert.equal((await app.verify({ registrationId: first.body.registrationId, code: otherCode })).statusCode, 400);
+  }
+});
+
+test('five wrong codes end the sign-up, and resending does not give more tries', async () => {
+  const app = setup(undefined, { users: [] });
+  const { registrationId } = (await app.register(registration)).body;
   const code = app.lastCode(email);
-  for (let left = 4; left >= 0; left--) {
-    const res = await app.verify({ email, code: wrongCode(code) });
+  for (let left = 4; left >= 2; left--) {
+    const res = await app.verify({ registrationId, code: wrongCode(code) });
     assert.equal(res.statusCode, 400);
     assert.equal(res.body.attemptsLeft, left);
   }
-  const res = await app.verify({ email, code });
+  app.advance(61);
+  assert.equal((await app.resend({ registrationId })).statusCode, 202);
+  const newCode = app.lastCode(email);
+  for (let left = 1; left >= 0; left--) {
+    assert.equal((await app.verify({ registrationId, code: wrongCode(newCode) })).body.attemptsLeft, left);
+  }
+  const res = await app.verify({ registrationId, code: newCode });
   assert.equal(res.statusCode, 400);
-  assert.match(res.body.message, /Too many wrong codes/);
+  assert.match(res.body.message, /Too many wrong codes. Register again/);
   assert.equal(app.users.length, 0);
 });
 
-test('codes expire after 10 minutes; resend waits 60 seconds and replaces the code', async () => {
+test('resend waits 60 seconds, replaces the code, and works until the sign-up is an hour old', async () => {
   const app = setup(undefined, { users: [] });
-  await app.register(registration);
+  const { registrationId } = (await app.register(registration)).body;
   const first = app.lastCode(email);
 
-  const tooSoon = await app.resend({ email });
+  const tooSoon = await app.resend({ registrationId });
   assert.equal(tooSoon.statusCode, 429);
   assert.match(tooSoon.body.message, /Wait 60 seconds/);
 
   app.advance(61);
-  assert.equal((await app.resend({ email })).statusCode, 202);
+  const resent = await app.resend({ registrationId });
+  assert.equal(resent.statusCode, 202);
+  assert.deepEqual({ ...resent.body, message: undefined }, { message: undefined, registrationId, email, expiresIn: 600 });
   const second = app.lastCode(email);
-  if (second !== first) assert.equal((await app.verify({ email, code: first })).statusCode, 400);
+  if (second !== first) assert.equal((await app.verify({ registrationId, code: first })).statusCode, 400);
 
+  // The code expires after 10 minutes; the sign-up can still get a new one.
   app.advance(10 * 60);
-  const expired = await app.verify({ email, code: second });
+  const expired = await app.verify({ registrationId, code: second });
   assert.equal(expired.statusCode, 400);
-  assert.match(expired.body.message, /expired/);
-
-  assert.equal((await app.resend({ email })).statusCode, 202);
-  assert.equal((await app.verify({ email, code: app.lastCode(email) })).statusCode, 201);
+  assert.match(expired.body.message, /code has expired/);
+  assert.equal((await app.resend({ registrationId })).statusCode, 202);
+  assert.equal((await app.verify({ registrationId, code: app.lastCode(email) })).statusCode, 201);
 });
 
-test('registering again replaces the waiting sign-up and keeps the code already sent', async () => {
+test('a sign-up gets at most 3 new codes', async () => {
+  const app = setup(undefined, { users: [] });
+  const { registrationId } = (await app.register(registration)).body;
+  for (let n = 1; n <= 3; n++) {
+    app.advance(61);
+    assert.equal((await app.resend({ registrationId }, `198.51.100.${n}`)).statusCode, 202);
+  }
+  app.advance(61);
+  const res = await app.resend({ registrationId });
+  assert.equal(res.statusCode, 429);
+  assert.match(res.body.message, /No more codes for this sign-up/);
+  assert.equal(app.emails.length, 4);
+  assert.equal((await app.verify({ registrationId, code: app.lastCode(email) })).statusCode, 201);
+});
+
+test('after an hour a sign-up can no longer be finished, and the next sign-up clears it', async () => {
+  const app = setup(undefined, { users: [] });
+  const { registrationId } = (await app.register(registration)).body;
+  const code = app.lastCode(email);
+  app.advance(60 * 60);
+  for (const res of [await app.resend({ registrationId }), await app.verify({ registrationId, code })]) {
+    assert.equal(res.statusCode, 400);
+    assert.match(res.body.message, /sign-up has expired/);
+  }
+  assert.equal(app.pendingRegistrations.length, 1);
+  const next = await app.register(registration);
+  assert.deepEqual(app.pendingRegistrations.map(row => row.id), [next.body.registrationId]);
+});
+
+test('verify and resend need a registrationId from register and a well-formed code', async () => {
   const app = setup(undefined, { users: [] });
   await app.register(registration);
-  await app.register({ ...registration, password: 'a newer password' });
-  assert.equal(app.pendingRegistrations.length, 1);
-  assert.equal(app.emails.length, 1);
-  assert.equal((await app.verify({ email, code: app.lastCode(email) })).statusCode, 201);
-  assert.equal((await app.passwordLogin({ email, password: 'a newer password' })).statusCode, 200);
-});
-
-test('verify and resend need a waiting sign-up and a well-formed code', async () => {
-  const app = setup(undefined, { users: [] });
-  assert.equal((await app.verify({ email, code: '123456' })).statusCode, 400);
-  assert.equal((await app.resend({ email })).statusCode, 400);
-  for (const code of [undefined, '', '12345', '1234567', 'abcdef', 123456]) {
-    const res = await app.verify({ email, code });
+  // An id that was never issued gets the same answer as an expired one, whatever the email.
+  for (const res of [await app.verify({ registrationId: unknownId, code: '12345678' }), await app.resend({ registrationId: unknownId })]) {
+    assert.equal(res.statusCode, 400);
+    assert.match(res.body.message, /sign-up has expired/);
+  }
+  // The email alone no longer identifies a sign-up.
+  const byEmail = await app.resend({ email });
+  assert.equal(byEmail.statusCode, 400);
+  assert.ok(byEmail.body.fields.registrationId);
+  for (const registrationId of [undefined, '', 'not-a-uuid', 42]) {
+    assert.ok((await app.verify({ registrationId, code: '12345678' })).body.fields.registrationId, String(registrationId));
+  }
+  for (const code of [undefined, '', '123456', '1234567', '123456789', 'abcdefgh', 12345678]) {
+    const res = await app.verify({ registrationId: unknownId, code });
     assert.equal(res.statusCode, 400);
     assert.ok(res.body.fields.code, String(code));
   }
@@ -145,9 +234,9 @@ test('verify and resend need a waiting sign-up and a well-formed code', async ()
 
 test('if Google takes the email after the code was sent, verifying returns 409', async () => {
   const app = setup(undefined, { users: [] });
-  await app.register({ ...registration, email: linkedUser.email });
+  const { registrationId } = (await app.register({ ...registration, email: linkedUser.email })).body;
   assert.equal((await app.callback(await app.login())).statusCode, 201);
-  const res = await app.verify({ email: linkedUser.email, code: app.lastCode(linkedUser.email) });
+  const res = await app.verify({ registrationId, code: app.lastCode(linkedUser.email) });
   assert.equal(res.statusCode, 409);
   assert.equal(res.body.signInMethod, 'google');
   assert.equal(app.users.length, 1);
@@ -160,7 +249,7 @@ test('a missing OTP secret is a 503 and stores nothing', async () => {
   assert.equal(res.statusCode, 503);
   assert.equal(res.body.error, 'MissingConfigError');
   assert.equal(app.pendingRegistrations.length, 0);
-  assert.equal(app.emailCodes.length, 0);
+  assert.equal(app.emails.length, 0);
 });
 
 test('password login works on several devices at once', async () => {
