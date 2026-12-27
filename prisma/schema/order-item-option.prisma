@@ -1,0 +1,17 @@
+// An option chosen for an order line, copied at checkout: the group's name, the option's name,
+// and its extra price then.
+model OrderItemOption {
+  id           String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderItemId  String      @map("order_item_id") @db.Uuid
+  orderItem    OrderItem   @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  menuOptionId String?     @map("menu_option_id") @db.Uuid
+  menuOption   MenuOption? @relation(fields: [menuOptionId], references: [id], onDelete: SetNull)
+  position     Int
+  groupName    String      @map("group_name")
+  name         String
+  extraPrice   Int         @map("extra_price")
+
+  @@index([orderItemId], map: "order_item_options_order_item_id_idx")
+  @@index([menuOptionId], map: "order_item_options_menu_option_id_idx")
+  @@map("order_item_options")
+}

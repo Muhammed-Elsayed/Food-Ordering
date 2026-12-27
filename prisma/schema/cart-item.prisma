@@ -1,0 +1,19 @@
+// One line in a cart: a menu item, how many, and an optional note. restaurantId is in both
+// foreign keys, so a line can only hold an item from the cart's own restaurant.
+model CartItem {
+  id           String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  cartId       String           @map("cart_id") @db.Uuid
+  restaurantId String           @map("restaurant_id") @db.Uuid
+  cart         Cart             @relation(fields: [cartId, restaurantId], references: [id, restaurantId], onDelete: Cascade)
+  menuItemId   String           @map("menu_item_id") @db.Uuid
+  menuItem     MenuItem         @relation(fields: [menuItemId, restaurantId], references: [id, restaurantId], onDelete: Cascade)
+  quantity     Int
+  note         String?
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  options      CartItemOption[]
+
+  @@index([cartId], map: "cart_items_cart_id_idx")
+  @@index([menuItemId], map: "cart_items_menu_item_id_idx")
+  @@map("cart_items")
+}

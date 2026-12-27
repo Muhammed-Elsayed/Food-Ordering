@@ -1,0 +1,12 @@
+// An option chosen for a cart line, such as Large or Extra cheese. The app checks that it
+// belongs to one of the item's option groups.
+model CartItemOption {
+  cartItemId   String     @map("cart_item_id") @db.Uuid
+  cartItem     CartItem   @relation(fields: [cartItemId], references: [id], onDelete: Cascade)
+  menuOptionId String     @map("menu_option_id") @db.Uuid
+  menuOption   MenuOption @relation(fields: [menuOptionId], references: [id], onDelete: Cascade)
+
+  @@id([cartItemId, menuOptionId])
+  @@index([menuOptionId], map: "cart_item_options_menu_option_id_idx")
+  @@map("cart_item_options")
+}

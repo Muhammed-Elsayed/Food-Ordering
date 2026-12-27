@@ -17,6 +17,34 @@ export function readInput(input: unknown) {
   return { values, fields, text, throwIfInvalid };
 }
 
+export interface PageQuery {
+  page: number;
+  limit: number;
+}
+
+const pageSize = { default: 20, max: 50 };
+const maxPage = 10_000;
+
+// ?page=&limit= for paginated lists: 20 per page by default, at most 50.
+export function readPage({ values, fields, text }: ReturnType<typeof readInput>): PageQuery {
+  const wholeNumber = (key: string, fallback: number, max: number) => {
+    if (values[key] === undefined) return fallback;
+    const raw = text(key)?.trim() ?? "";
+    const value = /^[0-9]{1,6}$/.test(raw) ? Number(raw) : 0;
+    if (value < 1 || value > max) fields[key] = `Use a whole number from 1 to ${max}.`;
+    return value;
+  };
+  return { page: wholeNumber("page", 1, maxPage), limit: wholeNumber("limit", pageSize.default, pageSize.max) };
+}
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// A UUID in canonical lowercase form, or null. PostgreSQL rejects other text in a uuid column.
+export const readUuid = (value: unknown) => {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return uuidPattern.test(normalized) ? normalized : null;
+};
+
 // Set by verifyToken.
 export interface AuthenticatedLocals {
   user: PublicUser;

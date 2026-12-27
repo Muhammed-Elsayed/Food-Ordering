@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { createHash, generateKeyPairSync, sign } = require('node:crypto');
+const { createHash, generateKeyPairSync, randomUUID, sign } = require('node:crypto');
 const { google, Auth } = require('googleapis');
 
 const scope = 'openid email profile';
@@ -44,21 +44,41 @@ function createDatabase(options) {
     session: [],
     pendingRegistration: [],
     emailCode: [],
+    cart: [], cartItem: [], cartItemOption: [], order: [], orderItem: [], orderItemOption: [],
     ...Object.fromEntries(Object.entries(catalogDefaults).map(([table, columns]) =>
       [table, (options.catalog?.[table] ?? []).map(row => ({ ...columns, ...row }))])),
   };
   const uniqueKeys = {
     user: [['id'], ['email'], ['googleSub']], session: [['id'], ['refreshTokenHash']],
     pendingRegistration: [['id']], emailCode: [['email', 'purpose']],
+    cart: [['id'], ['userId']], cartItem: [['id']], cartItemOption: [['cartItemId', 'menuOptionId']],
+    order: [['id'], ['number']], orderItem: [['id']], orderItemOption: [['id']],
   };
+  // Like PostgreSQL defaults: generated ids, the order number sequence, and timestamps. Each
+  // timestamp is a millisecond later than the last, so ordering by them is deterministic.
+  let ticks = 0;
+  const tick = () => new Date(Date.now() + ticks++);
+  let nextOrderNumber = 1001;
   const defaults = {
     user: () => ({ isActive: true, googleSub: null, passwordHash: null, phone: null, phoneVerified: false }),
     session: () => ({ createdAt: new Date() }),
     pendingRegistration: () => ({ attempts: 0, resends: 0 }),
     emailCode: () => ({ attempts: 0 }),
+    cart: () => ({ id: randomUUID(), createdAt: tick(), updatedAt: tick() }),
+    cartItem: () => ({ id: randomUUID(), note: null, createdAt: tick(), updatedAt: tick() }),
+    cartItemOption: () => ({}),
+    order: () => ({ id: randomUUID(), number: nextOrderNumber++, status: 'placed', placedAt: tick(), cancelledAt: null, updatedAt: tick() }),
+    orderItem: () => ({ id: randomUUID() }),
+    orderItemOption: () => ({ id: randomUUID() }),
+  };
+  // ON DELETE CASCADE: deleting a row deletes the rows that point at it.
+  const cascades = {
+    cart: [['cartItem', 'cartId']], cartItem: [['cartItemOption', 'cartItemId']],
+    order: [['orderItem', 'orderId']], orderItem: [['orderItemOption', 'orderItemId']],
   };
   // Relation fields: the table they point at, whether there are many, and how rows are linked.
   const relations = {
+    user: { sessions: { table: 'session', many: true, where: row => ({ userId: row.id }) } },
     session: { user: { table: 'user', where: row => ({ id: row.userId }) } },
     restaurant: {
       categories: { table: 'restaurantCategory', many: true, where: row => ({ restaurantId: row.id }) },
@@ -67,9 +87,28 @@ function createDatabase(options) {
     },
     restaurantCategory: { category: { table: 'category', where: row => ({ id: row.categoryId }) } },
     menuSection: { items: { table: 'menuItem', many: true, where: row => ({ sectionId: row.id }) } },
-    menuItem: { optionGroups: { table: 'menuItemOptionGroup', many: true, where: row => ({ menuItemId: row.id }) } },
+    menuItem: {
+      optionGroups: { table: 'menuItemOptionGroup', many: true, where: row => ({ menuItemId: row.id }) },
+      section: { table: 'menuSection', where: row => ({ id: row.sectionId }) },
+      restaurant: { table: 'restaurant', where: row => ({ id: row.restaurantId }) },
+    },
     menuItemOptionGroup: { optionGroup: { table: 'optionGroup', where: row => ({ id: row.optionGroupId }) } },
     optionGroup: { options: { table: 'menuOption', many: true, where: row => ({ optionGroupId: row.id }) } },
+    menuOption: { optionGroup: { table: 'optionGroup', where: row => ({ id: row.optionGroupId }) } },
+    cart: {
+      restaurant: { table: 'restaurant', where: row => ({ id: row.restaurantId }) },
+      items: { table: 'cartItem', many: true, where: row => ({ cartId: row.id }) },
+    },
+    cartItem: {
+      menuItem: { table: 'menuItem', where: row => ({ id: row.menuItemId }) },
+      options: { table: 'cartItemOption', many: true, where: row => ({ cartItemId: row.id }) },
+    },
+    cartItemOption: { menuOption: { table: 'menuOption', where: row => ({ id: row.menuOptionId }) } },
+    order: {
+      restaurant: { table: 'restaurant', where: row => ({ id: row.restaurantId }) },
+      items: { table: 'orderItem', many: true, where: row => ({ orderId: row.id }) },
+    },
+    orderItem: { options: { table: 'orderItemOption', many: true, where: row => ({ orderItemId: row.id }) } },
   };
   const related = (table, key, row) => {
     const { table: target, many, where } = relations[table][key];
@@ -135,6 +174,30 @@ function createDatabase(options) {
     tables[table].push(row);
     return row;
   };
+  // Nested writes such as { items: { create: [...] } } insert the children with their foreign key set.
+  const insertNested = (table, data) => {
+    const fields = {};
+    const children = [];
+    for (const [key, value] of Object.entries(data)) {
+      const relation = relations[table]?.[key];
+      if (relation && isObject(value) && 'create' in value) children.push([relation, value.create]);
+      else fields[key] = value;
+    }
+    const row = insert(table, fields);
+    for (const [relation, create] of children) {
+      for (const child of [create].flat()) insertNested(relation.table, { ...child, ...relation.where(row) });
+    }
+    return row;
+  };
+  const remove = (table, predicate) => {
+    const removed = tables[table].filter(predicate);
+    tables[table] = tables[table].filter(row => !removed.includes(row));
+    for (const [child, key] of cascades[table] ?? []) {
+      const ids = new Set(removed.map(row => row.id));
+      remove(child, row => ids.has(row[key]));
+    }
+    return removed.length;
+  };
 
   const delegate = table => ({
     async findUnique({ where, select }) {
@@ -148,10 +211,7 @@ function createDatabase(options) {
       if (table === 'user' && options.parallelFirstLogin) {
         tables.user.push({ ...linkedUser, id: '22222222-2222-4222-8222-222222222222' });
       }
-      const { sessions, ...fields } = data;
-      const row = insert(table, fields);
-      if (sessions) insert('session', { ...sessions.create, userId: row.id });
-      return pick(table, row, select);
+      return pick(table, insertNested(table, data), select);
     },
     async update({ where, data }) {
       const row = tables[table].find(matches(table, where));
@@ -170,9 +230,7 @@ function createDatabase(options) {
       return { ...row };
     },
     async deleteMany({ where }) {
-      const before = tables[table].length;
-      tables[table] = tables[table].filter(row => !matches(table, where)(row));
-      return { count: before - tables[table].length };
+      return { count: remove(table, matches(table, where)) };
     },
   });
 
@@ -244,7 +302,7 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
         return;
       }
       if (typeof path !== 'string') [path, router] = ['', path];
-      for (const [route, handlers] of router.routes) routes.set(path + route, handlers);
+      for (const [route, methods] of router.routes) routes.set(path + route, methods);
     },
     listen() {},
   };
@@ -291,12 +349,15 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
     }
   }
   const express = () => app;
-  express.Router = () => ({
-    routes: new Map(),
-    get(path, ...handlers) { this.routes.set(path, handlers); },
-    post(path, ...handlers) { this.routes.set(path, handlers); },
-    use(prefix, child) { for (const [route, handlers] of child.routes) this.routes.set(prefix + route, handlers); },
-  });
+  // routes: path → { METHOD: handlers }.
+  express.Router = () => {
+    const routes = new Map();
+    const add = method => (path, ...handlers) => routes.set(path, { ...routes.get(path), [method]: handlers });
+    return {
+      routes, get: add('GET'), post: add('POST'), patch: add('PATCH'), delete: add('DELETE'),
+      use(prefix, child) { for (const [route, methods] of child.routes) routes.set(prefix + route, methods); },
+    };
+  };
   // Tests pass req.body directly, as if express.json() had parsed it.
   express.json = () => (_req, _res, next) => next();
   // The app's clock; advance() moves it forward. Rate limits and JWT expiry use the real clock.
@@ -356,14 +417,21 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
       emit(event) { for (const listener of listeners[event] ?? []) listener(); },
     };
   }
-  // Like Express: exact paths first, then patterns such as /restaurants/:slug.
-  function findRoute(pathname) {
-    if (routes.has(pathname)) return { handlers: routes.get(pathname), params: {} };
-    for (const [pattern, handlers] of routes) {
+  // Like Express: exact paths first, then patterns such as /restaurants/:slug. Without a method,
+  // the path's only method is used.
+  function findRoute(pathname, method) {
+    const choose = (methods, params) => {
+      const names = Object.keys(methods);
+      const chosen = method ?? (names.length === 1 ? names[0] : undefined);
+      if (!methods[chosen]) throw new Error(`No route for ${method ?? `(method: one of ${names})`} ${pathname}`);
+      return { handlers: methods[chosen], params };
+    };
+    if (routes.has(pathname)) return choose(routes.get(pathname), {});
+    for (const [pattern, methods] of routes) {
       const names = [];
       const regex = pattern.replace(/\/$/, '').replace(/:(\w+)/g, (_, name) => { names.push(name); return '([^/]+)'; });
       const match = pathname.match(new RegExp(`^${regex}/?$`));
-      if (match) return { handlers, params: Object.fromEntries(names.map((name, i) => [name, decodeURIComponent(match[i + 1])])) };
+      if (match) return choose(methods, Object.fromEntries(names.map((name, i) => [name, decodeURIComponent(match[i + 1])])));
     }
     throw new Error(`No route for ${pathname}`);
   }
@@ -378,7 +446,7 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
       const values = searchParams.getAll(key);
       return [key, values.length > 1 ? values : values[0]];
     }));
-    const { handlers, params } = findRoute(pathname);
+    const { handlers, params } = findRoute(pathname, req.method);
     req = { headers: {}, ip: '203.0.113.10', app: { get() {} }, query, params, ...req };
     try {
       for (const handler of [...appMiddleware, ...handlers]) {
@@ -405,10 +473,10 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
     await dispatch('/auth/google/callback', { query: { state: flow.state, code: 'test-code', ...query }, headers: { cookie: flow.cookie } }, res);
     return res;
   }
-  async function send(path, { body, ip, authorization } = {}) {
+  async function send(path, { body, ip, authorization, method } = {}) {
     const res = response();
     const headers = authorization === undefined ? {} : { authorization };
-    await dispatch(path, { body, headers, ...(ip && { ip }) }, res);
+    await dispatch(path, { body, headers, ...(method && { method }), ...(ip && { ip }) }, res);
     return res;
   }
   const lastCode = email => {
@@ -426,6 +494,16 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
     advance(seconds) { now += seconds * 1000; },
     expire() { now += 10 * 60 * 1000; },
     get: path => send(path),
+    // Any method: app.call('PATCH', '/cart/items/<id>', { body, authorization }).
+    call: (method, path, options = {}) => send(path, { ...options, method }),
+    get carts() { return tables.cart; },
+    get cartItems() { return tables.cartItem; },
+    get orders() { return tables.order; },
+    get menuItems() { return tables.menuItem; },
+    get menuOptions() { return tables.menuOption; },
+    get restaurants() { return tables.restaurant; },
+    // Any fake table by its Prisma name, to change the menu under a test.
+    table: name => tables[name],
     me: authorization => send('/auth/me', { authorization }),
     resend: (body, ip) => send('/auth/register/resend', { body, ip }),
     passwordLogin: (body, ip) => send('/auth/login', { body, ip }),

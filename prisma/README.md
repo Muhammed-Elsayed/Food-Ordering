@@ -30,6 +30,17 @@ during `npm run build`. `prisma.config.ts` points the CLI at these folders and r
    npm run db:check
    ```
 
+5. Optionally add sample data: the Burger and Pizza categories, and Buffalo Burger and Pizza
+   Hut with full menus (sizes, extras, one sold-out item):
+
+   ```bash
+   npm run db:seed
+   ```
+
+   The seed (`prisma/seed.ts`) gives every row a fixed id derived from its name, so running it
+   again resets those rows to the seed's values instead of adding copies. Rows you add yourself
+   are left alone. `npx prisma migrate reset` also runs it after re-creating the database.
+
 ## Changing the schema
 
 Edit or add a file in `prisma/schema`, then create a migration and regenerate the client:
@@ -155,6 +166,49 @@ orders that point at them keep working. Deleting a restaurant deletes its whole 
 The API only reads these tables for now. Branches with their own locations and hours come
 later; opening hours will move to them.
 
+### Carts
+
+```
+users ──1 carts >── restaurants
+carts ──< cart_items >── menu_items
+cart_items ──< cart_item_options >── menu_options
+```
+
+A cart stores what the customer chose, never prices: it is priced from the menu every time it
+is read, so it always shows what an order would cost now.
+
+| Table | Notes |
+| --- | --- |
+| `carts` | At most one per user (unique `user_id`), holding one restaurant. Deleted when its last line is removed and when it becomes an order |
+| `cart_items` | One line: `menu_item_id`, `quantity` (1 to 20), optional `note` (at most 200 characters, never blank). `restaurant_id` is part of both foreign keys (to `carts` and to `menu_items`), so a line can only hold an item from the cart's own restaurant |
+| `cart_item_options` | The options chosen for a line. That they belong to the item's option groups, within each group's min and max, is checked by the app |
+
+Every change to a cart, and checkout, starts by locking the user's `carts` row (an `UPDATE` that
+holds the row lock until the transaction ends, like `SELECT ... FOR UPDATE`). Requests on the
+same cart therefore run one at a time: two taps on "Place order" make one order, and two first
+adds at once make one cart.
+
+### Orders
+
+```
+users ──< orders >── restaurants
+orders ──< order_items ──< order_item_options
+```
+
+An order is a copy of the cart at checkout: names and prices are copied, not referenced, so
+later menu changes never change an order. Orders are never deleted. A user or restaurant that
+has orders can't be deleted (`ON DELETE RESTRICT`): deactivate it instead.
+
+| Table | Notes |
+| --- | --- |
+| `orders` | `number` is the short number shown to people, from a sequence that starts at 1001. Numbers only go up, but they can skip: a failed or rolled-back insert uses one too. `status` (enum `order_status`: `placed`, `accepted`, `preparing`, `out_for_delivery`, `delivered`, `cancelled`, `rejected`), `payment_method` (enum `payment_method`: `cash`; card comes later), `currency`, `subtotal`, `delivery_fee`, and `total`, which must equal `subtotal + delivery_fee`. The delivery `phone` (E.164) and address (`area`, `street`, `building`, optional `floor`, `apartment`, `landmark`, `address_notes`, and `latitude`/`longitude` together or not at all) are entered at checkout and stored only here. `cancelled_at` is set exactly when the status is `cancelled` |
+| `order_items` | `name`, `item_price` (the item alone), `unit_price` (with options, never less than `item_price`), `quantity`, `line_total` (= `unit_price × quantity`), `note`, and `position` to keep the cart's order. `menu_item_id` is only a link back to the menu and becomes null if that menu item is deleted |
+| `order_item_options` | `group_name`, `name`, and `extra_price` as they were, plus `position`. `menu_option_id` becomes null if the option is deleted |
+
+Only `placed` and `cancelled` are used until the restaurant app moves orders along. A customer
+cancel is an `UPDATE ... WHERE status = 'placed'`, so it can never overwrite a status the
+restaurant set at the same moment.
+
 ## Verification
 
 ```bash
@@ -162,3 +216,7 @@ npm run db:validate   # schema is valid
 npm run db:check      # the app can connect
 npm run test:db       # constraint tests, inside a transaction that is rolled back
 ```
+
+`test:db` also runs a concurrency test that needs committed rows on separate connections: it
+creates its own user and restaurant, sends parallel cart adds and checkouts, and deletes what it
+created at the end. Each run advances the order number sequence, so local order numbers skip.

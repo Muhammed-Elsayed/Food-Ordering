@@ -1,0 +1,22 @@
+// One line of an order, copied from the cart at checkout. itemPrice is the item's price then;
+// unitPrice adds the chosen options. menuItemId is only a link back to the menu and becomes
+// null if the menu item is ever deleted; the copied name and prices are what count.
+model OrderItem {
+  id         String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId    String            @map("order_id") @db.Uuid
+  order      Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItemId String?           @map("menu_item_id") @db.Uuid
+  menuItem   MenuItem?         @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  position   Int
+  name       String
+  itemPrice  Int               @map("item_price")
+  unitPrice  Int               @map("unit_price")
+  quantity   Int
+  lineTotal  Int               @map("line_total")
+  note       String?
+  options    OrderItemOption[]
+
+  @@index([orderId], map: "order_items_order_id_idx")
+  @@index([menuItemId], map: "order_items_menu_item_id_idx")
+  @@map("order_items")
+}

@@ -1,4 +1,4 @@
-import { readInput } from "./request-schemas.js";
+import { readInput, readPage } from "./request-schemas.js";
 
 // Prices, fees, and minimum orders are whole amounts in the smallest unit of `currency`
 // (piasters for EGP): 12500 is 125.00 EGP.
@@ -77,11 +77,10 @@ export interface RestaurantPage {
 
 // Same rule as the database CHECK on categories.slug and restaurants.slug.
 const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const pageSize = { default: 20, max: 50 };
-const maxPage = 10_000;
 
 export function parseRestaurantQuery(query: unknown): RestaurantListQuery {
-  const { values, fields, text, throwIfInvalid } = readInput(query);
+  const input = readInput(query);
+  const { values, fields, text, throwIfInvalid } = input;
 
   // `?category=` with no value means every category; a repeated parameter is invalid.
   let category: string | null = null;
@@ -90,16 +89,7 @@ export function parseRestaurantQuery(query: unknown): RestaurantListQuery {
     if (category.length > 100 || !slugPattern.test(category)) fields.category = "Use a category slug, for example pizza.";
   }
 
-  const wholeNumber = (key: string, fallback: number, max: number) => {
-    if (values[key] === undefined) return fallback;
-    const raw = text(key)?.trim() ?? "";
-    const value = /^[0-9]{1,6}$/.test(raw) ? Number(raw) : 0;
-    if (value < 1 || value > max) fields[key] = `Use a whole number from 1 to ${max}.`;
-    return value;
-  };
-  const page = wholeNumber("page", 1, maxPage);
-  const limit = wholeNumber("limit", pageSize.default, pageSize.max);
-
+  const { page, limit } = readPage(input);
   throwIfInvalid();
   return { category, page, limit };
 }

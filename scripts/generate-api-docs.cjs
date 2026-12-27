@@ -2,6 +2,7 @@
 // Run with `npm run docs:api` after changing an endpoint.
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 
 const outDir = path.resolve(__dirname, "../docs/api");
 const ref = name => ({ $ref: `#/components/schemas/${name}` });
@@ -39,6 +40,59 @@ const buffaloBurger = {
   description: 'Burgers, fries, and shakes.', logoUrl: 'https://cdn.example.com/restaurants/buffalo-burger/logo.png',
   categories: [{ slug: 'burger', name: 'Burger' }], deliveryFee: 2000, minimumOrder: 0, deliveryMinutes: { min: 25, max: 40 },
 };
+
+// Same ids as prisma/seed.ts, so the Postman requests work against a seeded database.
+const seedId = key => {
+  const hex = createHash('sha256').update(`food-ordering-seed:${key}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+};
+
+const cartLine = {
+  id: '9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f', menuItemId: '4b1d2c3e-0000-4000-8000-000000000031', name: 'Margherita',
+  imageUrl: 'https://cdn.example.com/items/margherita.jpg', quantity: 2, note: 'Extra crispy',
+  options: [
+    { id: '4b1d2c3e-0000-4000-8000-000000000050', groupName: 'Size', name: 'Large', extraPrice: 6000 },
+    { id: '4b1d2c3e-0000-4000-8000-000000000052', groupName: 'Extra toppings', name: 'Olives', extraPrice: 1500 },
+  ],
+  unitPrice: 21500, lineTotal: 43000, isAvailable: true,
+};
+const cartExample = {
+  restaurant: {
+    id: pizzaHut.id, slug: pizzaHut.slug, name: pizzaHut.name, logoUrl: pizzaHut.logoUrl, isOpen: true,
+    deliveryMinutes: { min: 30, max: 45 },
+  },
+  currency: 'EGP', items: [cartLine], itemCount: 2, subtotal: 43000, deliveryFee: 2500, total: 45500,
+  minimumOrder: 15000, issues: [], canCheckout: true,
+};
+const cartWithIssues = {
+  ...cartExample,
+  restaurant: { ...cartExample.restaurant, isOpen: false },
+  items: [{ ...cartLine, isAvailable: false }],
+  issues: [
+    { code: 'restaurant_closed', message: 'Pizza Hut is closed right now.' },
+    { code: 'option_unavailable', message: 'Olives for Margherita is sold out. Remove it and add it again.', cartItemId: cartLine.id },
+  ],
+  canCheckout: false,
+};
+const checkoutAddress = {
+  area: 'Maadi', street: '9 Road 233', building: '12', floor: '3', apartment: '7', landmark: 'Next to the bakery',
+  notes: null, latitude: 29.9602, longitude: 31.2569,
+};
+const orderExample = {
+  id: '5e8a7c6b-1d2f-4a3b-9c8d-7e6f5a4b3c2d', number: 1001, status: 'placed',
+  restaurant: { id: pizzaHut.id, slug: pizzaHut.slug, name: pizzaHut.name, logoUrl: pizzaHut.logoUrl },
+  items: [{
+    id: '0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e', menuItemId: cartLine.menuItemId, name: 'Margherita', itemPrice: 14000,
+    unitPrice: 21500, quantity: 2, lineTotal: 43000, note: 'Extra crispy',
+    options: cartLine.options.map(({ id, ...option }) => option),
+  }],
+  currency: 'EGP', subtotal: 43000, deliveryFee: 2500, total: 45500, paymentMethod: 'cash', address: checkoutAddress,
+  phone: '+201012345678', note: 'Ring twice, please.', placedAt: '2026-11-24T18:30:00.000Z', cancelledAt: null, canCancel: true,
+};
+const cartResponse = (description, examples) => ({ description, content: json(ref('CartResponse'), examples) });
+const orderResponse = (description, example = orderExample) => ({ description, content: json(ref('OrderResponse'), { order: { order: example } }) });
+const notInCart = { description: 'No line with this id in your cart.', content: json(ref('Error'), { notInCart: err('NotFoundError', 'This item is not in your cart.') }) };
+const orderNotFound = { description: 'No order with this id is yours.', content: json(ref('Error'), { notFound: err('NotFoundError', 'This order does not exist.') }) };
 
 const rateLimitHeaders = {
   'Retry-After': { description: 'Seconds until the limit resets.', schema: { type: 'integer' } },
@@ -88,7 +142,7 @@ const openapi = {
     version: '1.0.0',
     license: { name: 'ISC' },
     description: [
-      'Accounts, authentication, and restaurant browsing for the Food Ordering backend.',
+      'Accounts, authentication, restaurant browsing, the cart, and cash orders for the Food Ordering backend.',
       '',
       '**Money.** Prices, fees, and minimum orders are whole numbers in the smallest unit of the',
       "restaurant's `currency` (piasters for EGP): `12500` is 125.00 EGP.",
@@ -101,6 +155,9 @@ const openapi = {
       '`signInMethod`, or `attemptsLeft`. The two Google routes answer their own failures with `{ "message": "..." }`.',
       '',
       '**Email codes** are not emailed yet: the server prints them to its console.',
+      '',
+      '**Ordering.** Build the cart with `/cart/items`, show `GET /cart`, then `POST /orders` with the delivery',
+      'details and the `total` the customer saw as `expectedTotal`. The server prices everything itself.',
     ].join('\n'),
   },
   servers: [{ url: 'http://localhost:3000', description: 'Local development' }],
@@ -114,6 +171,11 @@ const openapi = {
     },
     { name: 'Google', description: 'Browser-only flow: open `/auth/google` in a browser, not in an API client.' },
     { name: 'Browse', description: 'Categories, restaurants, and menus. Public: no login needed.' },
+    {
+      name: 'Cart',
+      description: 'One cart per customer, from one restaurant, priced at today\'s menu every time it is read. Login required.',
+    },
+    { name: 'Orders', description: 'Checkout (cash only for now), order history, and cancelling. Login required.' },
   ],
   paths: {
     '/health': {
@@ -456,6 +518,197 @@ const openapi = {
         },
       },
     },
+    '/cart': {
+      get: {
+        tags: ['Cart'], summary: 'Get the cart', operationId: 'getCart',
+        description: [
+          "The cart priced at today's menu: line totals, subtotal, delivery fee, and total. `issues` lists what",
+          'stops checkout (closed restaurant, sold-out or removed items and options, changed choices, below the',
+          'minimum order); `canCheckout` is true when there are none. Line issues carry the `cartItemId` to fix.',
+          'Show the `total` to the customer and send it as `expectedTotal` when placing the order.',
+        ].join('\n'),
+        responses: {
+          200: cartResponse('The cart, or `null` when it is empty.', {
+            cart: { cart: cartExample }, withIssues: { cart: cartWithIssues }, empty: { cart: null },
+          }),
+          401: unauthorizedToken,
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+      delete: {
+        tags: ['Cart'], summary: 'Clear the cart', operationId: 'clearCart',
+        description: 'Removes every line. Use it when the customer agrees to start a cart at another restaurant.',
+        responses: { 204: { description: 'The cart is empty.' }, 401: unauthorizedToken, 503: missingConfig('JWT_SECRET_KEY') },
+      },
+    },
+    '/cart/items': {
+      post: {
+        tags: ['Cart'], summary: 'Add an item', operationId: 'addCartItem',
+        description: [
+          'Adds a menu item with its chosen options. The options must come from the item\'s option groups, with',
+          '`minSelect` to `maxSelect` from each group. Adding the same item with the same options and note again',
+          'adds to that line\'s quantity (at most 20 per line); anything different is a new line (at most 30).',
+          '',
+          'A cart holds one restaurant: an item from another one returns 409 `CartRestaurantConflictError`. Ask the',
+          'customer, then `DELETE /cart` and add again. Adding is allowed while the restaurant is closed; checkout is not.',
+          '',
+          'Rate limit: 300 cart changes per 15 minutes per customer.',
+        ].join('\n'),
+        requestBody: body('AddCartItemRequest', {
+          menuItemId: cartLine.menuItemId, quantity: 2, optionIds: cartLine.options.map(option => option.id), note: 'Extra crispy',
+        }),
+        responses: {
+          200: cartResponse('The updated cart.', { cart: { cart: cartExample } }),
+          400: {
+            description: 'Invalid body or options. `fields` names every invalid field.',
+            content: json(ref('ValidationError'), {
+              invalidFields: err('BadRequestError', 'Some fields are invalid.', { fields: {
+                menuItemId: 'Send the id of a menu item.', quantity: 'Use a whole number from 1 to 20.',
+              } }),
+              missingChoice: err('BadRequestError', 'Some fields are invalid.', { fields: { optionIds: 'Choose 1 option for Size.' } }),
+              tooMany: err('BadRequestError', 'Some fields are invalid.', { fields: { optionIds: 'Choose at most 3 options for Extra toppings.' } }),
+              foreignOption: err('BadRequestError', 'Some fields are invalid.', { fields: { optionIds: "Choose options from this item's option groups." } }),
+              lineFull: err('BadRequestError', 'Some fields are invalid.', { fields: { quantity: 'You already have 18 of this in your cart. The most is 20.' } }),
+              invalidJson: badJson,
+            }),
+          },
+          401: unauthorizedToken,
+          404: { description: 'The item is not on any active menu.', content: json(ref('Error'), { notOnMenu: err('NotFoundError', 'This item is not on the menu.') }) },
+          409: {
+            description: 'The cart is from another restaurant, the item or an option is sold out, or the cart is full.',
+            content: json({ oneOf: [ref('CartRestaurantConflictError'), ref('Error')] }, {
+              otherRestaurant: err('CartRestaurantConflictError', 'Your cart has items from Buffalo Burger. Clear it to order from Pizza Hut.', {
+                cartRestaurant: { id: buffaloBurger.id, slug: buffaloBurger.slug, name: buffaloBurger.name },
+              }),
+              soldOut: err('UnavailableError', 'Garlic bread is sold out.'),
+              optionSoldOut: err('UnavailableError', 'Mushrooms is sold out.'),
+              cartFull: err('CartFullError', 'A cart can hold 30 different items. Remove some to add more.'),
+            }),
+          },
+          429: tooMany('Too many cart changes. Try again later.'),
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+    },
+    '/cart/items/{id}': {
+      parameters: [{ name: 'id', in: 'path', required: true, description: 'The line\'s `id` from the cart.', schema: { type: 'string', format: 'uuid' } }],
+      patch: {
+        tags: ['Cart'], summary: 'Change a line\'s quantity or note', operationId: 'updateCartItem',
+        description: 'Send `quantity`, `note`, or both. An empty or `null` note removes it. To change the options, remove the line and add the item again.',
+        requestBody: body('UpdateCartItemRequest', { quantity: 3, note: 'Well done' }),
+        responses: {
+          200: cartResponse('The updated cart.', { cart: { cart: cartExample } }),
+          400: validation({ quantity: 'Use a whole number from 1 to 20.' }),
+          401: unauthorizedToken,
+          404: notInCart,
+          429: tooMany('Too many cart changes. Try again later.'),
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+      delete: {
+        tags: ['Cart'], summary: 'Remove a line', operationId: 'removeCartItem',
+        description: 'Removing the last line empties the cart, so the next item can come from any restaurant.',
+        responses: {
+          200: cartResponse('The updated cart, or `null` when it is now empty.', { cart: { cart: cartExample }, empty: { cart: null } }),
+          401: unauthorizedToken,
+          404: notInCart,
+          429: tooMany('Too many cart changes. Try again later.'),
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+    },
+    '/orders': {
+      post: {
+        tags: ['Orders'], summary: 'Place the cart as an order (checkout)', operationId: 'placeOrder',
+        description: [
+          'Turns the cart into an order. The client sends only what the cart does not know: the delivery address,',
+          'phone, payment method, an optional note, and `expectedTotal`, the cart `total` the customer saw. The',
+          'server re-checks and re-prices the cart, and in one transaction creates the order (copying names and',
+          'prices, so later menu changes never change it) and empties the cart.',
+          '',
+          '- Any cart issue → 409 `CartIssuesError` with the `issues` and the current `cart`.',
+          '- A different total → 409 `PriceChangedError` with the current `cart`. Show the new total, then send it.',
+          '- A second tap on "Place order" finds the cart already empty → 409 `CartEmptyError`; only one order is made.',
+          '',
+          'Phone: an Egyptian mobile number, local (`01012345678`) or international (`+201012345678`); it is',
+          'returned in international form. Payment: `cash` only for now.',
+          '',
+          'Rate limit: 20 attempts per hour per customer.',
+        ].join('\n'),
+        requestBody: body('PlaceOrderRequest', {
+          address: checkoutAddress, phone: '01012345678', paymentMethod: 'cash', note: 'Ring twice, please.', expectedTotal: 45500,
+        }),
+        responses: {
+          201: orderResponse('The order, placed.'),
+          400: validation({
+            'address.street': 'Enter 1 to 150 characters.', phone: 'Enter an Egyptian mobile number, for example 01012345678.',
+            paymentMethod: 'Only "cash" is accepted for now.',
+          }),
+          401: unauthorizedToken,
+          409: {
+            description: 'The cart is empty, has issues, or its total changed.',
+            content: json({ oneOf: [ref('CartIssuesError'), ref('PriceChangedError'), ref('Error')] }, {
+              cartEmpty: err('CartEmptyError', 'Your cart is empty.'),
+              cartIssues: err('CartIssuesError', 'Fix the problems in your cart, then place the order again.', {
+                issues: cartWithIssues.issues, cart: cartWithIssues,
+              }),
+              priceChanged: err('PriceChangedError', "Your cart's total has changed. Check the new total, then place the order again.", {
+                cart: { ...cartExample, items: [{ ...cartLine, unitPrice: 22500, lineTotal: 45000 }], subtotal: 45000, total: 47500 },
+              }),
+            }),
+          },
+          429: tooMany('Too many order attempts. Try again later.'),
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+      get: {
+        tags: ['Orders'], summary: 'My orders', operationId: 'listOrders',
+        description: 'The customer\'s orders, newest first, a page at a time.',
+        parameters: [
+          { name: 'page', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 10000, default: 1 } },
+          { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 } },
+        ],
+        responses: {
+          200: {
+            description: 'One page of orders. `total` counts every order.',
+            content: json(ref('OrderPage'), { orders: { orders: [{
+              id: orderExample.id, number: 1001, status: 'placed', restaurant: orderExample.restaurant, itemCount: 2,
+              currency: 'EGP', total: 45500, placedAt: orderExample.placedAt,
+            }], page: 1, limit: 20, total: 1 } }),
+          },
+          400: {
+            description: 'Invalid query.',
+            content: json(ref('ValidationError'), { invalidFields: err('BadRequestError', 'Some fields are invalid.', { fields: { limit: 'Use a whole number from 1 to 50.' } }) }),
+          },
+          401: unauthorizedToken,
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+    },
+    '/orders/{id}': {
+      get: {
+        tags: ['Orders'], summary: 'One order', operationId: 'getOrder',
+        description: 'Another customer\'s order is a 404, the same as one that does not exist.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: { 200: orderResponse('The order.'), 401: unauthorizedToken, 404: orderNotFound, 503: missingConfig('JWT_SECRET_KEY') },
+      },
+    },
+    '/orders/{id}/cancel': {
+      post: {
+        tags: ['Orders'], summary: 'Cancel an order', operationId: 'cancelOrder',
+        description: 'Only while the order is `placed` (`canCancel` is true). Once the restaurant accepts it, it can no longer be cancelled.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: orderResponse('The order, cancelled.', {
+            ...orderExample, status: 'cancelled', cancelledAt: '2026-11-24T18:32:10.000Z', canCancel: false,
+          }),
+          401: unauthorizedToken,
+          404: orderNotFound,
+          409: { description: 'The order is past `placed`.', content: json(ref('Error'), { tooLate: err('ConflictError', 'This order can no longer be cancelled.') }) },
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+    },
     '/auth/google': {
       get: {
         tags: ['Google'], summary: 'Start Continue with Google (browser only)', operationId: 'googleStart', security: [],
@@ -712,6 +965,193 @@ const openapi = {
         type: 'object', required: ['restaurant', 'menu'],
         properties: { restaurant: ref('RestaurantDetails'), menu: { type: 'array', items: ref('MenuSection') } },
       },
+      AddCartItemRequest: {
+        type: 'object', required: ['menuItemId'],
+        properties: {
+          menuItemId: { type: 'string', format: 'uuid' },
+          quantity: { type: 'integer', minimum: 1, maximum: 20, default: 1 },
+          optionIds: { type: 'array', items: { type: 'string', format: 'uuid' }, uniqueItems: true, maxItems: 30, default: [] },
+          note: { type: 'string', nullable: true, maxLength: 200, description: 'Trimmed; empty means none.' },
+        },
+      },
+      UpdateCartItemRequest: {
+        type: 'object', minProperties: 1, description: 'At least one of the two.',
+        properties: {
+          quantity: { type: 'integer', minimum: 1, maximum: 20 },
+          note: { type: 'string', nullable: true, maxLength: 200, description: 'Empty or null removes the note.' },
+        },
+      },
+      CartLineOption: {
+        type: 'object', required: ['id', 'groupName', 'name', 'extraPrice'],
+        properties: {
+          id: { type: 'string', format: 'uuid' }, groupName: { type: 'string', example: 'Size' }, name: { type: 'string' },
+          extraPrice: { type: 'integer', description: "Today's price. Smallest currency unit." },
+        },
+      },
+      CartLine: {
+        type: 'object',
+        required: ['id', 'menuItemId', 'name', 'imageUrl', 'quantity', 'note', 'options', 'unitPrice', 'lineTotal', 'isAvailable'],
+        properties: {
+          id: { type: 'string', format: 'uuid', description: 'The line, for PATCH and DELETE `/cart/items/{id}`.' },
+          menuItemId: { type: 'string', format: 'uuid' },
+          name: { type: 'string' },
+          imageUrl: { type: 'string', format: 'uri', nullable: true },
+          quantity: { type: 'integer', minimum: 1, maximum: 20 },
+          note: { type: 'string', nullable: true },
+          options: { type: 'array', items: ref('CartLineOption'), description: 'In menu order.' },
+          unitPrice: { type: 'integer', description: 'Item price plus the options, at today\'s menu.' },
+          lineTotal: { type: 'integer', description: '`unitPrice` × `quantity`.' },
+          isAvailable: { type: 'boolean', description: 'False when this line has an issue.' },
+        },
+      },
+      CartIssue: {
+        type: 'object', required: ['code', 'message'],
+        properties: {
+          code: {
+            type: 'string',
+            enum: ['restaurant_unavailable', 'restaurant_closed', 'item_unavailable', 'option_unavailable', 'options_changed', 'below_minimum'],
+          },
+          message: { type: 'string', description: 'Ready to show to the customer.' },
+          cartItemId: { type: 'string', format: 'uuid', description: 'The line to fix, for line issues.' },
+        },
+      },
+      Cart: {
+        type: 'object',
+        required: ['restaurant', 'currency', 'items', 'itemCount', 'subtotal', 'deliveryFee', 'total', 'minimumOrder', 'issues', 'canCheckout'],
+        properties: {
+          restaurant: {
+            type: 'object', required: ['id', 'slug', 'name', 'logoUrl', 'isOpen', 'deliveryMinutes'],
+            properties: {
+              id: { type: 'string', format: 'uuid' }, slug: { type: 'string' }, name: { type: 'string' },
+              logoUrl: { type: 'string', format: 'uri', nullable: true }, isOpen: { type: 'boolean' },
+              deliveryMinutes: { type: 'object', required: ['min', 'max'], properties: { min: { type: 'integer' }, max: { type: 'integer' } } },
+            },
+          },
+          currency: { type: 'string', example: 'EGP' },
+          items: { type: 'array', items: ref('CartLine') },
+          itemCount: { type: 'integer', description: 'Sum of quantities.' },
+          subtotal: { type: 'integer' }, deliveryFee: { type: 'integer' },
+          total: { type: 'integer', description: 'Send as `expectedTotal` when placing the order.' },
+          minimumOrder: { type: 'integer', description: '0 means no minimum.' },
+          issues: { type: 'array', items: ref('CartIssue') },
+          canCheckout: { type: 'boolean', description: 'True when `issues` is empty.' },
+        },
+      },
+      CartResponse: {
+        type: 'object', required: ['cart'],
+        properties: { cart: { allOf: [ref('Cart')], nullable: true, description: '`null` when the cart is empty.' } },
+      },
+      CartRestaurantConflictError: {
+        allOf: [ref('Error'), {
+          type: 'object', required: ['cartRestaurant'],
+          properties: {
+            cartRestaurant: {
+              type: 'object', required: ['id', 'slug', 'name'], description: 'The restaurant the cart already holds.',
+              properties: { id: { type: 'string', format: 'uuid' }, slug: { type: 'string' }, name: { type: 'string' } },
+            },
+          },
+        }],
+      },
+      CartIssuesError: {
+        allOf: [ref('Error'), {
+          type: 'object', required: ['issues', 'cart'],
+          properties: { issues: { type: 'array', items: ref('CartIssue') }, cart: ref('Cart') },
+        }],
+      },
+      PriceChangedError: {
+        allOf: [ref('Error'), { type: 'object', required: ['cart'], properties: { cart: ref('Cart') } }],
+      },
+      Address: {
+        type: 'object', required: ['area', 'street', 'building'],
+        properties: {
+          area: { type: 'string', maxLength: 100 }, street: { type: 'string', maxLength: 150 },
+          building: { type: 'string', maxLength: 50 },
+          floor: { type: 'string', nullable: true, maxLength: 20 }, apartment: { type: 'string', nullable: true, maxLength: 20 },
+          landmark: { type: 'string', nullable: true, maxLength: 150 },
+          notes: { type: 'string', nullable: true, maxLength: 200, description: 'For the driver, e.g. "the gate on the side street".' },
+          latitude: { type: 'number', nullable: true, minimum: -90, maximum: 90, description: 'Send with longitude, or neither.' },
+          longitude: { type: 'number', nullable: true, minimum: -180, maximum: 180 },
+        },
+      },
+      PlaceOrderRequest: {
+        type: 'object', required: ['address', 'phone', 'paymentMethod', 'expectedTotal'],
+        properties: {
+          address: ref('Address'),
+          phone: { type: 'string', example: '01012345678', description: 'Egyptian mobile, local or international form.' },
+          paymentMethod: { type: 'string', enum: ['cash'] },
+          note: { type: 'string', nullable: true, maxLength: 200, description: 'For the restaurant.' },
+          expectedTotal: { type: 'integer', minimum: 0, description: 'The cart `total` shown to the customer.' },
+        },
+      },
+      OrderItem: {
+        type: 'object',
+        required: ['id', 'menuItemId', 'name', 'itemPrice', 'unitPrice', 'quantity', 'lineTotal', 'note', 'options'],
+        description: 'Names and prices as they were when the order was placed.',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          menuItemId: { type: 'string', format: 'uuid', nullable: true, description: 'Null if the menu item was later deleted.' },
+          name: { type: 'string' },
+          itemPrice: { type: 'integer', description: 'The item without options.' },
+          unitPrice: { type: 'integer', description: 'The item with its options.' },
+          quantity: { type: 'integer' },
+          lineTotal: { type: 'integer' },
+          note: { type: 'string', nullable: true },
+          options: {
+            type: 'array',
+            items: {
+              type: 'object', required: ['groupName', 'name', 'extraPrice'],
+              properties: { groupName: { type: 'string' }, name: { type: 'string' }, extraPrice: { type: 'integer' } },
+            },
+          },
+        },
+      },
+      OrderRestaurant: {
+        type: 'object', required: ['id', 'slug', 'name', 'logoUrl'],
+        properties: {
+          id: { type: 'string', format: 'uuid' }, slug: { type: 'string' }, name: { type: 'string' },
+          logoUrl: { type: 'string', format: 'uri', nullable: true },
+        },
+      },
+      OrderStatus: {
+        type: 'string', enum: ['placed', 'accepted', 'preparing', 'out_for_delivery', 'delivered', 'cancelled', 'rejected'],
+        description: 'Only `placed` and `cancelled` are used until the restaurant app exists.',
+      },
+      Order: {
+        type: 'object',
+        required: ['id', 'number', 'status', 'restaurant', 'items', 'currency', 'subtotal', 'deliveryFee', 'total', 'paymentMethod', 'address', 'phone', 'note', 'placedAt', 'cancelledAt', 'canCancel'],
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          number: { type: 'integer', example: 1001, description: 'Short number to show, e.g. #1001.' },
+          status: ref('OrderStatus'),
+          restaurant: ref('OrderRestaurant'),
+          items: { type: 'array', items: ref('OrderItem') },
+          currency: { type: 'string', example: 'EGP' },
+          subtotal: { type: 'integer' }, deliveryFee: { type: 'integer' }, total: { type: 'integer' },
+          paymentMethod: { type: 'string', enum: ['cash'] },
+          address: ref('Address'),
+          phone: { type: 'string', example: '+201012345678', description: 'E.164' },
+          note: { type: 'string', nullable: true },
+          placedAt: { type: 'string', format: 'date-time' },
+          cancelledAt: { type: 'string', format: 'date-time', nullable: true },
+          canCancel: { type: 'boolean', description: 'True while `placed`.' },
+        },
+      },
+      OrderResponse: { type: 'object', required: ['order'], properties: { order: ref('Order') } },
+      OrderSummary: {
+        type: 'object', required: ['id', 'number', 'status', 'restaurant', 'itemCount', 'currency', 'total', 'placedAt'],
+        properties: {
+          id: { type: 'string', format: 'uuid' }, number: { type: 'integer' }, status: ref('OrderStatus'),
+          restaurant: ref('OrderRestaurant'), itemCount: { type: 'integer', description: 'Sum of quantities.' },
+          currency: { type: 'string' }, total: { type: 'integer' }, placedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      OrderPage: {
+        type: 'object', required: ['orders', 'page', 'limit', 'total'],
+        properties: {
+          orders: { type: 'array', items: ref('OrderSummary') },
+          page: { type: 'integer' }, limit: { type: 'integer' }, total: { type: 'integer', description: 'Orders across all pages.' },
+        },
+      },
     },
   },
   security: [{ bearerAuth: [] }],
@@ -727,9 +1167,19 @@ const saveTokens = [
   '  pm.globals.set("refreshToken", session.refreshToken);',
   '}',
 ];
+// After an add, the newest line is the last one; PATCH and DELETE use it.
+const saveCart = [
+  'if (pm.response.code === 200 && pm.response.json().cart) {',
+  '  const { cart } = pm.response.json();',
+  '  pm.globals.set("cartItemId", cart.items[cart.items.length - 1].id);',
+  '  pm.globals.set("cartTotal", cart.total);',
+  '}',
+];
 const bearer = { type: 'bearer', bearer: [{ key: 'token', value: '{{accessToken}}', type: 'string' }] };
 const account = { email: 'sara@example.com', password: 'correct horse battery' };
-const raw = value => ({ mode: 'raw', raw: JSON.stringify(value, null, 2), options: { raw: { language: 'json' } } });
+const raw = value => ({
+  mode: 'raw', raw: typeof value === 'string' ? value : JSON.stringify(value, null, 2), options: { raw: { language: 'json' } },
+});
 const request = (name, method, urlPath, { body: requestBody, auth = false, tests, description } = {}) => ({
   name,
   ...(tests && { event: [{ listen: 'test', script: { type: 'text/javascript', exec: tests } }] }),
@@ -754,6 +1204,9 @@ const collection = {
       'Run in order: Register (saves `registrationId`) → paste the 8-digit code from the server console into',
       'the Verify body → Verify. Verify, Login, and Refresh save `accessToken` and `refreshToken` to the',
       'global variables; Me, Logout, and Refresh use them. Password reset saves `resetToken` the same way.',
+      '',
+      'Ordering (after `npm run db:seed`): Add items, Get cart (saves `cartTotal`), then Place order (sends it',
+      'as `expectedTotal` and saves `orderId`).',
     ].join('\n'),
     schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
   },
@@ -818,6 +1271,60 @@ const collection = {
         request('Reset password', 'POST', '/auth/password/reset', {
           body: { resetToken: '{{resetToken}}', newPassword: 'a brand new password' }, tests: saveTokens,
         }),
+      ],
+    },
+    {
+      name: 'Cart',
+      item: [
+        request('Get cart', 'GET', '/cart', {
+          auth: true,
+          description: 'Saves the total as the cartTotal global, for Place order.',
+          tests: ['if (pm.response.code === 200 && pm.response.json().cart) pm.globals.set("cartTotal", pm.response.json().cart.total);'],
+        }),
+        request('Add Classic Burger (double, cheese)', 'POST', '/cart/items', {
+          auth: true,
+          body: {
+            menuItemId: seedId('buffalo-burger/item/Classic Burger'), quantity: 2,
+            optionIds: [seedId('buffalo-burger/group/burger-size/Double'), seedId('buffalo-burger/group/add-ons/Cheese slice')],
+            note: 'No pickles',
+          },
+          description: 'Uses the ids from prisma/seed.ts. Saves the newest line id as cartItemId.',
+          tests: saveCart,
+        }),
+        request('Add large fries', 'POST', '/cart/items', {
+          auth: true,
+          body: { menuItemId: seedId('buffalo-burger/item/Fries'), optionIds: [seedId('buffalo-burger/group/fries-size/Large')] },
+          tests: saveCart,
+        }),
+        request('Add a Margherita (other restaurant: 409)', 'POST', '/cart/items', {
+          auth: true,
+          body: {
+            menuItemId: seedId('pizza-hut/item/Margherita'),
+            optionIds: [seedId('pizza-hut/group/pizza-size/Large'), seedId('pizza-hut/group/crust/Thin')],
+          },
+          description: 'With Buffalo Burger items in the cart this returns 409 CartRestaurantConflictError. Clear the cart first to order from Pizza Hut.',
+          tests: saveCart,
+        }),
+        request('Change line quantity', 'PATCH', '/cart/items/{{cartItemId}}', { auth: true, body: { quantity: 3, note: 'Extra salt' } }),
+        request('Remove line', 'DELETE', '/cart/items/{{cartItemId}}', { auth: true }),
+        request('Clear cart', 'DELETE', '/cart', { auth: true }),
+      ],
+    },
+    {
+      name: 'Orders',
+      item: [
+        request('Place order (checkout)', 'POST', '/orders', {
+          auth: true,
+          body: JSON.stringify({
+            address: { area: 'Maadi', street: '9 Road 233', building: '12', floor: '3', apartment: '7', landmark: 'Next to the bakery' },
+            phone: '01012345678', paymentMethod: 'cash', note: 'Ring twice, please.', expectedTotal: '{{cartTotal}}',
+          }, null, 2).replace('"{{cartTotal}}"', '{{cartTotal}}'),
+          description: 'Run Get cart first: it saves cartTotal, sent here as expectedTotal. Saves the new order id as orderId.',
+          tests: ['if (pm.response.code === 201) pm.globals.set("orderId", pm.response.json().order.id);'],
+        }),
+        request('My orders', 'GET', '/orders?page=1&limit=20', { auth: true }),
+        request('One order', 'GET', '/orders/{{orderId}}', { auth: true }),
+        request('Cancel order', 'POST', '/orders/{{orderId}}/cancel', { auth: true }),
       ],
     },
     {

@@ -16,6 +16,8 @@ model MenuItem {
   createdAt    DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   optionGroups MenuItemOptionGroup[]
+  cartItems    CartItem[]
+  orderItems   OrderItem[]
 
   // Target of the menu_item_option_groups foreign key that keeps groups in the item's restaurant.
   @@unique([id, restaurantId], map: "menu_items_id_restaurant_id_key")

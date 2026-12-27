@@ -201,3 +201,149 @@ test('PostgreSQL constraints and queries for categories, restaurants, and menus'
     await database.disconnect();
   }
 });
+
+const allDay = [0, 1, 2, 3, 4, 5, 6].map(dayOfWeek => ({ dayOfWeek, opensAt: 0, closesAt: 1440 }));
+const address = { area: 'Maadi', street: '9 Road 233', building: '12', floor: null, apartment: null, landmark: null, notes: null, latitude: null, longitude: null };
+// Lets a service run against a transaction client, which has no $transaction of its own.
+const insideTransaction = tx => ({ client: new Proxy(tx, { get: (target, key) => key === '$transaction' ? work => work(target) : target[key] }) });
+
+// Runs the cart and order services against PostgreSQL, inside a transaction that is rolled back.
+test('PostgreSQL constraints and queries for carts and orders', {
+  skip: process.env.RUN_DB_TESTS !== '1',
+}, async () => {
+  const { database } = require('../dist/db/index.js');
+  const { CartService } = require('../dist/services/cart-service.js');
+  const { OrderService } = require('../dist/services/order-service.js');
+  const marker = new Error('Rollback test data');
+  try {
+    await database.connect();
+    await assert.rejects(database.client.$transaction(async (tx) => {
+      const suffix = randomUUID().slice(0, 8);
+      async function rejected(operation) {
+        await tx.$executeRawUnsafe('SAVEPOINT constraint_check');
+        await assert.rejects(operation, `Expected a rejection: ${operation}`);
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT constraint_check');
+        await tx.$executeRawUnsafe('RELEASE SAVEPOINT constraint_check');
+      }
+
+      const user = await tx.user.create({ data: { email: `cart-${suffix}@example.invalid`, passwordHash: 'test-hash' } });
+      const kitchen = { name: 'Test Kitchen', deliveryFee: 2000, deliveryMinutesMin: 20, deliveryMinutesMax: 30, openingHours: { create: allDay } };
+      const restaurant = await tx.restaurant.create({ data: { ...kitchen, slug: `cart-kitchen-${suffix}` } });
+      const other = await tx.restaurant.create({ data: { ...kitchen, slug: `cart-other-${suffix}` } });
+      const section = await tx.menuSection.create({ data: { restaurantId: restaurant.id, name: 'Mains' } });
+      const otherSection = await tx.menuSection.create({ data: { restaurantId: other.id, name: 'Mains' } });
+      const item = await tx.menuItem.create({ data: { restaurantId: restaurant.id, sectionId: section.id, name: 'Burger', price: 10000 } });
+      const otherItem = await tx.menuItem.create({ data: { restaurantId: other.id, sectionId: otherSection.id, name: 'Pizza', price: 9000 } });
+      const size = await tx.optionGroup.create({ data: { restaurantId: restaurant.id, name: 'Size', minSelect: 1, maxSelect: 1 } });
+      const double = await tx.menuOption.create({ data: { optionGroupId: size.id, name: 'Double', extraPrice: 4000 } });
+      await tx.menuItemOptionGroup.create({ data: { menuItemId: item.id, optionGroupId: size.id, restaurantId: restaurant.id } });
+
+      // Carts: one per user, and every line in the cart's restaurant.
+      const cart = await tx.cart.create({ data: { userId: user.id, restaurantId: restaurant.id } });
+      await rejected(() => tx.cart.create({ data: { userId: user.id, restaurantId: other.id } }));
+      const line = { cartId: cart.id, restaurantId: restaurant.id, menuItemId: item.id, quantity: 1 };
+      await rejected(() => tx.cartItem.create({ data: { ...line, menuItemId: otherItem.id } }));
+      await rejected(() => tx.cartItem.create({ data: { ...line, restaurantId: other.id, menuItemId: otherItem.id } }));
+      await rejected(() => tx.cartItem.create({ data: { ...line, quantity: 0 } }));
+      await rejected(() => tx.cartItem.create({ data: { ...line, quantity: 21 } }));
+      await rejected(() => tx.cartItem.create({ data: { ...line, note: '  ' } }));
+      await rejected(() => tx.cartItem.create({ data: { ...line, note: 'x'.repeat(201) } }));
+      await tx.cart.delete({ where: { id: cart.id } });
+
+      // The services, through Prisma, against the real tables.
+      const db = insideTransaction(tx);
+      const carts = new CartService(db);
+      const orders = new OrderService(db);
+      let summary = await carts.addItem(user.id, { menuItemId: item.id, quantity: 2, optionIds: [double.id], note: null });
+      summary = await carts.addItem(user.id, { menuItemId: item.id, quantity: 1, optionIds: [double.id], note: null });
+      assert.deepEqual([summary.items.length, summary.items[0].quantity, summary.subtotal, summary.total], [1, 3, 42000, 44000]);
+      await assert.rejects(carts.addItem(user.id, { menuItemId: otherItem.id, quantity: 1, optionIds: [], note: null }),
+        { status: 409, name: 'CartRestaurantConflictError' });
+
+      const order = await orders.place(user.id, { address, phone: '+201012345678', paymentMethod: 'cash', note: null, expectedTotal: 44000 });
+      assert.ok(order.number >= 1001);
+      assert.deepEqual([order.status, order.total, order.items[0].itemPrice, order.items[0].unitPrice, order.items[0].options[0].name],
+        ['placed', 44000, 10000, 14000, 'Double']);
+      assert.equal(await carts.get(user.id), null);
+      assert.equal((await orders.list(user.id, { page: 1, limit: 20 })).total, 1);
+      assert.equal((await orders.cancel(user.id, order.id)).status, 'cancelled');
+
+      // Orders: totals add up, a valid phone and address, cancelled_at only when cancelled.
+      const row = {
+        userId: user.id, restaurantId: restaurant.id, paymentMethod: 'cash', currency: 'EGP', subtotal: 10000,
+        deliveryFee: 2000, total: 12000, phone: '+201012345678', area: 'Maadi', street: 'Road 9', building: '12',
+      };
+      await rejected(() => tx.order.create({ data: { ...row, total: 1 } }));
+      await rejected(() => tx.order.create({ data: { ...row, subtotal: -1, total: 1999 } }));
+      await rejected(() => tx.order.create({ data: { ...row, phone: '01012345678' } }));
+      await rejected(() => tx.order.create({ data: { ...row, street: ' ' } }));
+      await rejected(() => tx.order.create({ data: { ...row, latitude: 30 } }));
+      await rejected(() => tx.order.create({ data: { ...row, latitude: 91, longitude: 31 } }));
+      await rejected(() => tx.order.create({ data: { ...row, status: 'cancelled' } }));
+      await rejected(() => tx.order.create({ data: { ...row, cancelledAt: new Date() } }));
+      const lineRow = { position: 0, name: 'Burger', itemPrice: 10000, unitPrice: 10000, quantity: 2, lineTotal: 20000 };
+      await rejected(() => tx.order.create({ data: { ...row, items: { create: [{ ...lineRow, lineTotal: 1 }] } } }));
+      await rejected(() => tx.order.create({ data: { ...row, items: { create: [{ ...lineRow, unitPrice: 9000, lineTotal: 18000 }] } } }));
+      const second = await tx.order.create({ data: { ...row, items: { create: [{ ...lineRow, menuItemId: item.id }] } } });
+      // Numbers only go up. Failed inserts use numbers too (sequences ignore rollbacks), so gaps are normal.
+      assert.ok(second.number > order.number);
+
+      // Orders are kept: their user and restaurant can't be deleted; a deleted menu item leaves the copy.
+      await rejected(() => tx.restaurant.delete({ where: { id: restaurant.id } }));
+      await rejected(() => tx.user.delete({ where: { id: user.id } }));
+      await tx.menuItem.delete({ where: { id: item.id } });
+      const kept = await tx.orderItem.findFirst({ where: { orderId: second.id } });
+      assert.deepEqual([kept.menuItemId, kept.name, kept.unitPrice], [null, 'Burger', 10000]);
+      throw marker;
+    }, { timeout: 20_000 }), error => error === marker);
+  } finally {
+    await database.disconnect();
+  }
+});
+
+// Real concurrency needs committed rows and separate connections, so this test writes to the
+// database and deletes what it created at the end.
+test('PostgreSQL: parallel requests on one cart never double an order or a cart', {
+  skip: process.env.RUN_DB_TESTS !== '1',
+}, async () => {
+  const { database } = require('../dist/db/index.js');
+  const { CartService } = require('../dist/services/cart-service.js');
+  const { OrderService } = require('../dist/services/order-service.js');
+  const client = database.client;
+  const suffix = randomUUID().slice(0, 8);
+  let user;
+  let restaurant;
+  try {
+    await database.connect();
+    user = await client.user.create({ data: { email: `race-${suffix}@example.invalid`, passwordHash: 'test-hash' } });
+    restaurant = await client.restaurant.create({ data: {
+      slug: `race-${suffix}`, name: 'Race Kitchen', deliveryFee: 1000, deliveryMinutesMin: 10, deliveryMinutesMax: 20,
+      openingHours: { create: allDay },
+    } });
+    const section = await client.menuSection.create({ data: { restaurantId: restaurant.id, name: 'Mains' } });
+    const item = await client.menuItem.create({ data: { restaurantId: restaurant.id, sectionId: section.id, name: 'Wrap', price: 5000 } });
+    const carts = new CartService(database);
+    const orders = new OrderService(database);
+
+    // Two first adds at once: one creates the cart, the other retries and adds to it.
+    const add = { menuItemId: item.id, quantity: 2, optionIds: [], note: null };
+    await Promise.all([carts.addItem(user.id, add), carts.addItem(user.id, add)]);
+    const cart = await carts.get(user.id);
+    assert.deepEqual([cart.items.length, cart.items[0].quantity, cart.total], [1, 4, 21000]);
+
+    // Two checkouts at once: the second waits for the first's lock, then finds no cart.
+    const input = { address, phone: '+201012345678', paymentMethod: 'cash', note: null, expectedTotal: 21000 };
+    const results = await Promise.allSettled([orders.place(user.id, input), orders.place(user.id, input)]);
+    assert.deepEqual(results.map(result => result.status).sort(), ['fulfilled', 'rejected']);
+    assert.equal(results.find(result => result.status === 'rejected').reason.name, 'CartEmptyError');
+    assert.equal(await client.order.count({ where: { userId: user.id } }), 1);
+    assert.equal(await carts.get(user.id), null);
+  } finally {
+    if (user) {
+      await client.order.deleteMany({ where: { userId: user.id } });
+      await client.user.deleteMany({ where: { id: user.id } });
+    }
+    if (restaurant) await client.restaurant.deleteMany({ where: { id: restaurant.id } });
+    await database.disconnect();
+  }
+});

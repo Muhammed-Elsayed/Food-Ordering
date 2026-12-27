@@ -44,3 +44,12 @@ export function createAuthRateLimits() {
     refreshByIp: limiter(minutes(15), 60, "Too many refresh attempts from your network. Try again later."),
   };
 }
+
+// Create once per app; mount after verifyToken. Generous for people, but they stop a script
+// from hammering the database with one account.
+export function createOrderRateLimits() {
+  return {
+    cartChangesByUser: limiter(minutes(15), 300, "Too many cart changes. Try again later.", byUser),
+    placeOrderByUser: limiter(minutes(60), 20, "Too many order attempts. Try again later.", byUser),
+  };
+}

@@ -1,0 +1,18 @@
+// A customer's cart: at most one per user, holding items from one restaurant. Prices are not
+// stored; the cart is priced from the menu every time it is read. The row is deleted when its
+// last item is removed and when the cart becomes an order.
+model Cart {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String     @unique(map: "carts_user_id_key") @map("user_id") @db.Uuid
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurantId String     @map("restaurant_id") @db.Uuid
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  items        CartItem[]
+
+  // Target of the cart_items foreign key that keeps every item in the cart's restaurant.
+  @@unique([id, restaurantId], map: "carts_id_restaurant_id_key")
+  @@index([restaurantId], map: "carts_restaurant_id_idx")
+  @@map("carts")
+}

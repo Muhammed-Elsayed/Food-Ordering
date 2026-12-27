@@ -6,7 +6,7 @@
     "license": {
       "name": "ISC"
     },
-    "description": "Accounts, authentication, and restaurant browsing for the Food Ordering backend.\n\n**Money.** Prices, fees, and minimum orders are whole numbers in the smallest unit of the\nrestaurant's `currency` (piasters for EGP): `12500` is 125.00 EGP.\n\n**Tokens.** Every login, verified sign-up, and refresh returns an `accessToken` (15 minutes) and a\n`refreshToken` (1 day, rotated on every use). Send the access token as `Authorization: Bearer <token>`.\nWhen a request returns 401 `InvalidTokenError`, call `POST /auth/refresh` once and retry.\n\n**Errors** have the shape `{ \"error\": \"...\", \"message\": \"...\" }`, sometimes with `fields`,\n`signInMethod`, or `attemptsLeft`. The two Google routes answer their own failures with `{ \"message\": \"...\" }`.\n\n**Email codes** are not emailed yet: the server prints them to its console."
+    "description": "Accounts, authentication, restaurant browsing, the cart, and cash orders for the Food Ordering backend.\n\n**Money.** Prices, fees, and minimum orders are whole numbers in the smallest unit of the\nrestaurant's `currency` (piasters for EGP): `12500` is 125.00 EGP.\n\n**Tokens.** Every login, verified sign-up, and refresh returns an `accessToken` (15 minutes) and a\n`refreshToken` (1 day, rotated on every use). Send the access token as `Authorization: Bearer <token>`.\nWhen a request returns 401 `InvalidTokenError`, call `POST /auth/refresh` once and retry.\n\n**Errors** have the shape `{ \"error\": \"...\", \"message\": \"...\" }`, sometimes with `fields`,\n`signInMethod`, or `attemptsLeft`. The two Google routes answer their own failures with `{ \"message\": \"...\" }`.\n\n**Email codes** are not emailed yet: the server prints them to its console.\n\n**Ordering.** Build the cart with `/cart/items`, show `GET /cart`, then `POST /orders` with the delivery\ndetails and the `total` the customer saw as `expectedTotal`. The server prices everything itself."
   },
   "servers": [
     {
@@ -38,6 +38,14 @@
     {
       "name": "Browse",
       "description": "Categories, restaurants, and menus. Public: no login needed."
+    },
+    {
+      "name": "Cart",
+      "description": "One cart per customer, from one restaurant, priced at today's menu every time it is read. Login required."
+    },
+    {
+      "name": "Orders",
+      "description": "Checkout (cash only for now), order history, and cancelling. Login required."
     }
   ],
   "paths": {
@@ -1918,6 +1926,1859 @@
         }
       }
     },
+    "/cart": {
+      "get": {
+        "tags": [
+          "Cart"
+        ],
+        "summary": "Get the cart",
+        "operationId": "getCart",
+        "description": "The cart priced at today's menu: line totals, subtotal, delivery fee, and total. `issues` lists what\nstops checkout (closed restaurant, sold-out or removed items and options, changed choices, below the\nminimum order); `canCheckout` is true when there are none. Line issues carry the `cartItemId` to fix.\nShow the `total` to the customer and send it as `expectedTotal` when placing the order.",
+        "responses": {
+          "200": {
+            "description": "The cart, or `null` when it is empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponse"
+                },
+                "examples": {
+                  "cart": {
+                    "value": {
+                      "cart": {
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png",
+                          "isOpen": true,
+                          "deliveryMinutes": {
+                            "min": 30,
+                            "max": 45
+                          }
+                        },
+                        "currency": "EGP",
+                        "items": [
+                          {
+                            "id": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "imageUrl": "https://cdn.example.com/items/margherita.jpg",
+                            "quantity": 2,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000050",
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000052",
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ],
+                            "unitPrice": 21500,
+                            "lineTotal": 43000,
+                            "isAvailable": true
+                          }
+                        ],
+                        "itemCount": 2,
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "minimumOrder": 15000,
+                        "issues": [],
+                        "canCheckout": true
+                      }
+                    }
+                  },
+                  "withIssues": {
+                    "value": {
+                      "cart": {
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png",
+                          "isOpen": false,
+                          "deliveryMinutes": {
+                            "min": 30,
+                            "max": 45
+                          }
+                        },
+                        "currency": "EGP",
+                        "items": [
+                          {
+                            "id": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "imageUrl": "https://cdn.example.com/items/margherita.jpg",
+                            "quantity": 2,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000050",
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000052",
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ],
+                            "unitPrice": 21500,
+                            "lineTotal": 43000,
+                            "isAvailable": false
+                          }
+                        ],
+                        "itemCount": 2,
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "minimumOrder": 15000,
+                        "issues": [
+                          {
+                            "code": "restaurant_closed",
+                            "message": "Pizza Hut is closed right now."
+                          },
+                          {
+                            "code": "option_unavailable",
+                            "message": "Olives for Margherita is sold out. Remove it and add it again.",
+                            "cartItemId": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f"
+                          }
+                        ],
+                        "canCheckout": false
+                      }
+                    }
+                  },
+                  "empty": {
+                    "value": {
+                      "cart": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Cart"
+        ],
+        "summary": "Clear the cart",
+        "operationId": "clearCart",
+        "description": "Removes every line. Use it when the customer agrees to start a cart at another restaurant.",
+        "responses": {
+          "204": {
+            "description": "The cart is empty."
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cart/items": {
+      "post": {
+        "tags": [
+          "Cart"
+        ],
+        "summary": "Add an item",
+        "operationId": "addCartItem",
+        "description": "Adds a menu item with its chosen options. The options must come from the item's option groups, with\n`minSelect` to `maxSelect` from each group. Adding the same item with the same options and note again\nadds to that line's quantity (at most 20 per line); anything different is a new line (at most 30).\n\nA cart holds one restaurant: an item from another one returns 409 `CartRestaurantConflictError`. Ask the\ncustomer, then `DELETE /cart` and add again. Adding is allowed while the restaurant is closed; checkout is not.\n\nRate limit: 300 cart changes per 15 minutes per customer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddCartItemRequest"
+              },
+              "examples": {
+                "example": {
+                  "value": {
+                    "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                    "quantity": 2,
+                    "optionIds": [
+                      "4b1d2c3e-0000-4000-8000-000000000050",
+                      "4b1d2c3e-0000-4000-8000-000000000052"
+                    ],
+                    "note": "Extra crispy"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated cart.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponse"
+                },
+                "examples": {
+                  "cart": {
+                    "value": {
+                      "cart": {
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png",
+                          "isOpen": true,
+                          "deliveryMinutes": {
+                            "min": 30,
+                            "max": 45
+                          }
+                        },
+                        "currency": "EGP",
+                        "items": [
+                          {
+                            "id": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "imageUrl": "https://cdn.example.com/items/margherita.jpg",
+                            "quantity": 2,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000050",
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000052",
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ],
+                            "unitPrice": 21500,
+                            "lineTotal": 43000,
+                            "isAvailable": true
+                          }
+                        ],
+                        "itemCount": 2,
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "minimumOrder": 15000,
+                        "issues": [],
+                        "canCheckout": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or options. `fields` names every invalid field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                },
+                "examples": {
+                  "invalidFields": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "menuItemId": "Send the id of a menu item.",
+                        "quantity": "Use a whole number from 1 to 20."
+                      }
+                    }
+                  },
+                  "missingChoice": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "optionIds": "Choose 1 option for Size."
+                      }
+                    }
+                  },
+                  "tooMany": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "optionIds": "Choose at most 3 options for Extra toppings."
+                      }
+                    }
+                  },
+                  "foreignOption": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "optionIds": "Choose options from this item's option groups."
+                      }
+                    }
+                  },
+                  "lineFull": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "quantity": "You already have 18 of this in your cart. The most is 20."
+                      }
+                    }
+                  },
+                  "invalidJson": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "The request body must be valid JSON of at most 10 KB."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The item is not on any active menu.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notOnMenu": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This item is not on the menu."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The cart is from another restaurant, the item or an option is sold out, or the cart is full.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CartRestaurantConflictError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                },
+                "examples": {
+                  "otherRestaurant": {
+                    "value": {
+                      "error": "CartRestaurantConflictError",
+                      "message": "Your cart has items from Buffalo Burger. Clear it to order from Pizza Hut.",
+                      "cartRestaurant": {
+                        "id": "4b1d2c3e-0000-4000-8000-000000000011",
+                        "slug": "buffalo-burger",
+                        "name": "Buffalo Burger"
+                      }
+                    }
+                  },
+                  "soldOut": {
+                    "value": {
+                      "error": "UnavailableError",
+                      "message": "Garlic bread is sold out."
+                    }
+                  },
+                  "optionSoldOut": {
+                    "value": {
+                      "error": "UnavailableError",
+                      "message": "Mushrooms is sold out."
+                    }
+                  },
+                  "cartFull": {
+                    "value": {
+                      "error": "CartFullError",
+                      "message": "A cart can hold 30 different items. Remove some to add more."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit": {
+                "description": "e.g. `limit=5, remaining=0, reset=900`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "RateLimit-Policy": {
+                "description": "e.g. `5;w=900`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "rateLimited": {
+                    "value": {
+                      "error": "TooManyRequestsError",
+                      "message": "Too many cart changes. Try again later."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cart/items/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "The line's `id` from the cart.",
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "tags": [
+          "Cart"
+        ],
+        "summary": "Change a line's quantity or note",
+        "operationId": "updateCartItem",
+        "description": "Send `quantity`, `note`, or both. An empty or `null` note removes it. To change the options, remove the line and add the item again.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCartItemRequest"
+              },
+              "examples": {
+                "example": {
+                  "value": {
+                    "quantity": 3,
+                    "note": "Well done"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated cart.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponse"
+                },
+                "examples": {
+                  "cart": {
+                    "value": {
+                      "cart": {
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png",
+                          "isOpen": true,
+                          "deliveryMinutes": {
+                            "min": 30,
+                            "max": 45
+                          }
+                        },
+                        "currency": "EGP",
+                        "items": [
+                          {
+                            "id": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "imageUrl": "https://cdn.example.com/items/margherita.jpg",
+                            "quantity": 2,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000050",
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000052",
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ],
+                            "unitPrice": 21500,
+                            "lineTotal": 43000,
+                            "isAvailable": true
+                          }
+                        ],
+                        "itemCount": 2,
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "minimumOrder": 15000,
+                        "issues": [],
+                        "canCheckout": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body. `fields` names every invalid field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                },
+                "examples": {
+                  "invalidFields": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "quantity": "Use a whole number from 1 to 20."
+                      }
+                    }
+                  },
+                  "invalidJson": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "The request body must be valid JSON of at most 10 KB."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No line with this id in your cart.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notInCart": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This item is not in your cart."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit": {
+                "description": "e.g. `limit=5, remaining=0, reset=900`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "RateLimit-Policy": {
+                "description": "e.g. `5;w=900`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "rateLimited": {
+                    "value": {
+                      "error": "TooManyRequestsError",
+                      "message": "Too many cart changes. Try again later."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Cart"
+        ],
+        "summary": "Remove a line",
+        "operationId": "removeCartItem",
+        "description": "Removing the last line empties the cart, so the next item can come from any restaurant.",
+        "responses": {
+          "200": {
+            "description": "The updated cart, or `null` when it is now empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponse"
+                },
+                "examples": {
+                  "cart": {
+                    "value": {
+                      "cart": {
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png",
+                          "isOpen": true,
+                          "deliveryMinutes": {
+                            "min": 30,
+                            "max": 45
+                          }
+                        },
+                        "currency": "EGP",
+                        "items": [
+                          {
+                            "id": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "imageUrl": "https://cdn.example.com/items/margherita.jpg",
+                            "quantity": 2,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000050",
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000052",
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ],
+                            "unitPrice": 21500,
+                            "lineTotal": 43000,
+                            "isAvailable": true
+                          }
+                        ],
+                        "itemCount": 2,
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "minimumOrder": 15000,
+                        "issues": [],
+                        "canCheckout": true
+                      }
+                    }
+                  },
+                  "empty": {
+                    "value": {
+                      "cart": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No line with this id in your cart.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notInCart": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This item is not in your cart."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit": {
+                "description": "e.g. `limit=5, remaining=0, reset=900`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "RateLimit-Policy": {
+                "description": "e.g. `5;w=900`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "rateLimited": {
+                    "value": {
+                      "error": "TooManyRequestsError",
+                      "message": "Too many cart changes. Try again later."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Place the cart as an order (checkout)",
+        "operationId": "placeOrder",
+        "description": "Turns the cart into an order. The client sends only what the cart does not know: the delivery address,\nphone, payment method, an optional note, and `expectedTotal`, the cart `total` the customer saw. The\nserver re-checks and re-prices the cart, and in one transaction creates the order (copying names and\nprices, so later menu changes never change it) and empties the cart.\n\n- Any cart issue → 409 `CartIssuesError` with the `issues` and the current `cart`.\n- A different total → 409 `PriceChangedError` with the current `cart`. Show the new total, then send it.\n- A second tap on \"Place order\" finds the cart already empty → 409 `CartEmptyError`; only one order is made.\n\nPhone: an Egyptian mobile number, local (`01012345678`) or international (`+201012345678`); it is\nreturned in international form. Payment: `cash` only for now.\n\nRate limit: 20 attempts per hour per customer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceOrderRequest"
+              },
+              "examples": {
+                "example": {
+                  "value": {
+                    "address": {
+                      "area": "Maadi",
+                      "street": "9 Road 233",
+                      "building": "12",
+                      "floor": "3",
+                      "apartment": "7",
+                      "landmark": "Next to the bakery",
+                      "notes": null,
+                      "latitude": 29.9602,
+                      "longitude": 31.2569
+                    },
+                    "phone": "01012345678",
+                    "paymentMethod": "cash",
+                    "note": "Ring twice, please.",
+                    "expectedTotal": 45500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The order, placed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                },
+                "examples": {
+                  "order": {
+                    "value": {
+                      "order": {
+                        "id": "5e8a7c6b-1d2f-4a3b-9c8d-7e6f5a4b3c2d",
+                        "number": 1001,
+                        "status": "placed",
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png"
+                        },
+                        "items": [
+                          {
+                            "id": "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "itemPrice": 14000,
+                            "unitPrice": 21500,
+                            "quantity": 2,
+                            "lineTotal": 43000,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ]
+                          }
+                        ],
+                        "currency": "EGP",
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "paymentMethod": "cash",
+                        "address": {
+                          "area": "Maadi",
+                          "street": "9 Road 233",
+                          "building": "12",
+                          "floor": "3",
+                          "apartment": "7",
+                          "landmark": "Next to the bakery",
+                          "notes": null,
+                          "latitude": 29.9602,
+                          "longitude": 31.2569
+                        },
+                        "phone": "+201012345678",
+                        "note": "Ring twice, please.",
+                        "placedAt": "2026-11-24T18:30:00.000Z",
+                        "cancelledAt": null,
+                        "canCancel": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body. `fields` names every invalid field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                },
+                "examples": {
+                  "invalidFields": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "address.street": "Enter 1 to 150 characters.",
+                        "phone": "Enter an Egyptian mobile number, for example 01012345678.",
+                        "paymentMethod": "Only \"cash\" is accepted for now."
+                      }
+                    }
+                  },
+                  "invalidJson": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "The request body must be valid JSON of at most 10 KB."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The cart is empty, has issues, or its total changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CartIssuesError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PriceChangedError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ]
+                },
+                "examples": {
+                  "cartEmpty": {
+                    "value": {
+                      "error": "CartEmptyError",
+                      "message": "Your cart is empty."
+                    }
+                  },
+                  "cartIssues": {
+                    "value": {
+                      "error": "CartIssuesError",
+                      "message": "Fix the problems in your cart, then place the order again.",
+                      "issues": [
+                        {
+                          "code": "restaurant_closed",
+                          "message": "Pizza Hut is closed right now."
+                        },
+                        {
+                          "code": "option_unavailable",
+                          "message": "Olives for Margherita is sold out. Remove it and add it again.",
+                          "cartItemId": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f"
+                        }
+                      ],
+                      "cart": {
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png",
+                          "isOpen": false,
+                          "deliveryMinutes": {
+                            "min": 30,
+                            "max": 45
+                          }
+                        },
+                        "currency": "EGP",
+                        "items": [
+                          {
+                            "id": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "imageUrl": "https://cdn.example.com/items/margherita.jpg",
+                            "quantity": 2,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000050",
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000052",
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ],
+                            "unitPrice": 21500,
+                            "lineTotal": 43000,
+                            "isAvailable": false
+                          }
+                        ],
+                        "itemCount": 2,
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "minimumOrder": 15000,
+                        "issues": [
+                          {
+                            "code": "restaurant_closed",
+                            "message": "Pizza Hut is closed right now."
+                          },
+                          {
+                            "code": "option_unavailable",
+                            "message": "Olives for Margherita is sold out. Remove it and add it again.",
+                            "cartItemId": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f"
+                          }
+                        ],
+                        "canCheckout": false
+                      }
+                    }
+                  },
+                  "priceChanged": {
+                    "value": {
+                      "error": "PriceChangedError",
+                      "message": "Your cart's total has changed. Check the new total, then place the order again.",
+                      "cart": {
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png",
+                          "isOpen": true,
+                          "deliveryMinutes": {
+                            "min": 30,
+                            "max": 45
+                          }
+                        },
+                        "currency": "EGP",
+                        "items": [
+                          {
+                            "id": "9d6f1c2a-7b3e-4c5d-8e9f-0a1b2c3d4e5f",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "imageUrl": "https://cdn.example.com/items/margherita.jpg",
+                            "quantity": 2,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000050",
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "id": "4b1d2c3e-0000-4000-8000-000000000052",
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ],
+                            "unitPrice": 22500,
+                            "lineTotal": 45000,
+                            "isAvailable": true
+                          }
+                        ],
+                        "itemCount": 2,
+                        "subtotal": 45000,
+                        "deliveryFee": 2500,
+                        "total": 47500,
+                        "minimumOrder": 15000,
+                        "issues": [],
+                        "canCheckout": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit": {
+                "description": "e.g. `limit=5, remaining=0, reset=900`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "RateLimit-Policy": {
+                "description": "e.g. `5;w=900`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "rateLimited": {
+                    "value": {
+                      "error": "TooManyRequestsError",
+                      "message": "Too many order attempts. Try again later."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "My orders",
+        "operationId": "listOrders",
+        "description": "The customer's orders, newest first, a page at a time.",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of orders. `total` counts every order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderPage"
+                },
+                "examples": {
+                  "orders": {
+                    "value": {
+                      "orders": [
+                        {
+                          "id": "5e8a7c6b-1d2f-4a3b-9c8d-7e6f5a4b3c2d",
+                          "number": 1001,
+                          "status": "placed",
+                          "restaurant": {
+                            "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                            "slug": "pizza-hut",
+                            "name": "Pizza Hut",
+                            "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png"
+                          },
+                          "itemCount": 2,
+                          "currency": "EGP",
+                          "total": 45500,
+                          "placedAt": "2026-11-24T18:30:00.000Z"
+                        }
+                      ],
+                      "page": 1,
+                      "limit": 20,
+                      "total": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                },
+                "examples": {
+                  "invalidFields": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "limit": "Use a whole number from 1 to 50."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}": {
+      "get": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "One order",
+        "operationId": "getOrder",
+        "description": "Another customer's order is a 404, the same as one that does not exist.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                },
+                "examples": {
+                  "order": {
+                    "value": {
+                      "order": {
+                        "id": "5e8a7c6b-1d2f-4a3b-9c8d-7e6f5a4b3c2d",
+                        "number": 1001,
+                        "status": "placed",
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png"
+                        },
+                        "items": [
+                          {
+                            "id": "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "itemPrice": 14000,
+                            "unitPrice": 21500,
+                            "quantity": 2,
+                            "lineTotal": 43000,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ]
+                          }
+                        ],
+                        "currency": "EGP",
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "paymentMethod": "cash",
+                        "address": {
+                          "area": "Maadi",
+                          "street": "9 Road 233",
+                          "building": "12",
+                          "floor": "3",
+                          "apartment": "7",
+                          "landmark": "Next to the bakery",
+                          "notes": null,
+                          "latitude": 29.9602,
+                          "longitude": 31.2569
+                        },
+                        "phone": "+201012345678",
+                        "note": "Ring twice, please.",
+                        "placedAt": "2026-11-24T18:30:00.000Z",
+                        "cancelledAt": null,
+                        "canCancel": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No order with this id is yours.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notFound": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This order does not exist."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/cancel": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Cancel an order",
+        "operationId": "cancelOrder",
+        "description": "Only while the order is `placed` (`canCancel` is true). Once the restaurant accepts it, it can no longer be cancelled.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The order, cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderResponse"
+                },
+                "examples": {
+                  "order": {
+                    "value": {
+                      "order": {
+                        "id": "5e8a7c6b-1d2f-4a3b-9c8d-7e6f5a4b3c2d",
+                        "number": 1001,
+                        "status": "cancelled",
+                        "restaurant": {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png"
+                        },
+                        "items": [
+                          {
+                            "id": "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "itemPrice": 14000,
+                            "unitPrice": 21500,
+                            "quantity": 2,
+                            "lineTotal": 43000,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ]
+                          }
+                        ],
+                        "currency": "EGP",
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "paymentMethod": "cash",
+                        "address": {
+                          "area": "Maadi",
+                          "street": "9 Road 233",
+                          "building": "12",
+                          "floor": "3",
+                          "apartment": "7",
+                          "landmark": "Next to the bakery",
+                          "notes": null,
+                          "latitude": 29.9602,
+                          "longitude": 31.2569
+                        },
+                        "phone": "+201012345678",
+                        "note": "Ring twice, please.",
+                        "placedAt": "2026-11-24T18:30:00.000Z",
+                        "cancelledAt": "2026-11-24T18:32:10.000Z",
+                        "canCancel": false
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No order with this id is yours.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notFound": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This order does not exist."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The order is past `placed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "tooLate": {
+                    "value": {
+                      "error": "ConflictError",
+                      "message": "This order can no longer be cancelled."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/google": {
       "get": {
         "tags": [
@@ -3046,6 +4907,741 @@
             "items": {
               "$ref": "#/components/schemas/MenuSection"
             }
+          }
+        }
+      },
+      "AddCartItemRequest": {
+        "type": "object",
+        "required": [
+          "menuItemId"
+        ],
+        "properties": {
+          "menuItemId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 1
+          },
+          "optionIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "uniqueItems": true,
+            "maxItems": 30,
+            "default": []
+          },
+          "note": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 200,
+            "description": "Trimmed; empty means none."
+          }
+        }
+      },
+      "UpdateCartItemRequest": {
+        "type": "object",
+        "minProperties": 1,
+        "description": "At least one of the two.",
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "note": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 200,
+            "description": "Empty or null removes the note."
+          }
+        }
+      },
+      "CartLineOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "groupName",
+          "name",
+          "extraPrice"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "groupName": {
+            "type": "string",
+            "example": "Size"
+          },
+          "name": {
+            "type": "string"
+          },
+          "extraPrice": {
+            "type": "integer",
+            "description": "Today's price. Smallest currency unit."
+          }
+        }
+      },
+      "CartLine": {
+        "type": "object",
+        "required": [
+          "id",
+          "menuItemId",
+          "name",
+          "imageUrl",
+          "quantity",
+          "note",
+          "options",
+          "unitPrice",
+          "lineTotal",
+          "isAvailable"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The line, for PATCH and DELETE `/cart/items/{id}`."
+          },
+          "menuItemId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "imageUrl": {
+            "type": "string",
+            "format": "uri",
+            "nullable": true
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "note": {
+            "type": "string",
+            "nullable": true
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CartLineOption"
+            },
+            "description": "In menu order."
+          },
+          "unitPrice": {
+            "type": "integer",
+            "description": "Item price plus the options, at today's menu."
+          },
+          "lineTotal": {
+            "type": "integer",
+            "description": "`unitPrice` × `quantity`."
+          },
+          "isAvailable": {
+            "type": "boolean",
+            "description": "False when this line has an issue."
+          }
+        }
+      },
+      "CartIssue": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "restaurant_unavailable",
+              "restaurant_closed",
+              "item_unavailable",
+              "option_unavailable",
+              "options_changed",
+              "below_minimum"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "Ready to show to the customer."
+          },
+          "cartItemId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The line to fix, for line issues."
+          }
+        }
+      },
+      "Cart": {
+        "type": "object",
+        "required": [
+          "restaurant",
+          "currency",
+          "items",
+          "itemCount",
+          "subtotal",
+          "deliveryFee",
+          "total",
+          "minimumOrder",
+          "issues",
+          "canCheckout"
+        ],
+        "properties": {
+          "restaurant": {
+            "type": "object",
+            "required": [
+              "id",
+              "slug",
+              "name",
+              "logoUrl",
+              "isOpen",
+              "deliveryMinutes"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "slug": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "logoUrl": {
+                "type": "string",
+                "format": "uri",
+                "nullable": true
+              },
+              "isOpen": {
+                "type": "boolean"
+              },
+              "deliveryMinutes": {
+                "type": "object",
+                "required": [
+                  "min",
+                  "max"
+                ],
+                "properties": {
+                  "min": {
+                    "type": "integer"
+                  },
+                  "max": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          },
+          "currency": {
+            "type": "string",
+            "example": "EGP"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CartLine"
+            }
+          },
+          "itemCount": {
+            "type": "integer",
+            "description": "Sum of quantities."
+          },
+          "subtotal": {
+            "type": "integer"
+          },
+          "deliveryFee": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer",
+            "description": "Send as `expectedTotal` when placing the order."
+          },
+          "minimumOrder": {
+            "type": "integer",
+            "description": "0 means no minimum."
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CartIssue"
+            }
+          },
+          "canCheckout": {
+            "type": "boolean",
+            "description": "True when `issues` is empty."
+          }
+        }
+      },
+      "CartResponse": {
+        "type": "object",
+        "required": [
+          "cart"
+        ],
+        "properties": {
+          "cart": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Cart"
+              }
+            ],
+            "nullable": true,
+            "description": "`null` when the cart is empty."
+          }
+        }
+      },
+      "CartRestaurantConflictError": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          },
+          {
+            "type": "object",
+            "required": [
+              "cartRestaurant"
+            ],
+            "properties": {
+              "cartRestaurant": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "slug",
+                  "name"
+                ],
+                "description": "The restaurant the cart already holds.",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "slug": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "CartIssuesError": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          },
+          {
+            "type": "object",
+            "required": [
+              "issues",
+              "cart"
+            ],
+            "properties": {
+              "issues": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CartIssue"
+                }
+              },
+              "cart": {
+                "$ref": "#/components/schemas/Cart"
+              }
+            }
+          }
+        ]
+      },
+      "PriceChangedError": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          },
+          {
+            "type": "object",
+            "required": [
+              "cart"
+            ],
+            "properties": {
+              "cart": {
+                "$ref": "#/components/schemas/Cart"
+              }
+            }
+          }
+        ]
+      },
+      "Address": {
+        "type": "object",
+        "required": [
+          "area",
+          "street",
+          "building"
+        ],
+        "properties": {
+          "area": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "street": {
+            "type": "string",
+            "maxLength": 150
+          },
+          "building": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "floor": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 20
+          },
+          "apartment": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 20
+          },
+          "landmark": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 150
+          },
+          "notes": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 200,
+            "description": "For the driver, e.g. \"the gate on the side street\"."
+          },
+          "latitude": {
+            "type": "number",
+            "nullable": true,
+            "minimum": -90,
+            "maximum": 90,
+            "description": "Send with longitude, or neither."
+          },
+          "longitude": {
+            "type": "number",
+            "nullable": true,
+            "minimum": -180,
+            "maximum": 180
+          }
+        }
+      },
+      "PlaceOrderRequest": {
+        "type": "object",
+        "required": [
+          "address",
+          "phone",
+          "paymentMethod",
+          "expectedTotal"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "phone": {
+            "type": "string",
+            "example": "01012345678",
+            "description": "Egyptian mobile, local or international form."
+          },
+          "paymentMethod": {
+            "type": "string",
+            "enum": [
+              "cash"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 200,
+            "description": "For the restaurant."
+          },
+          "expectedTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The cart `total` shown to the customer."
+          }
+        }
+      },
+      "OrderItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "menuItemId",
+          "name",
+          "itemPrice",
+          "unitPrice",
+          "quantity",
+          "lineTotal",
+          "note",
+          "options"
+        ],
+        "description": "Names and prices as they were when the order was placed.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "menuItemId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Null if the menu item was later deleted."
+          },
+          "name": {
+            "type": "string"
+          },
+          "itemPrice": {
+            "type": "integer",
+            "description": "The item without options."
+          },
+          "unitPrice": {
+            "type": "integer",
+            "description": "The item with its options."
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "lineTotal": {
+            "type": "integer"
+          },
+          "note": {
+            "type": "string",
+            "nullable": true
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "groupName",
+                "name",
+                "extraPrice"
+              ],
+              "properties": {
+                "groupName": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "extraPrice": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "OrderRestaurant": {
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "logoUrl"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "logoUrl": {
+            "type": "string",
+            "format": "uri",
+            "nullable": true
+          }
+        }
+      },
+      "OrderStatus": {
+        "type": "string",
+        "enum": [
+          "placed",
+          "accepted",
+          "preparing",
+          "out_for_delivery",
+          "delivered",
+          "cancelled",
+          "rejected"
+        ],
+        "description": "Only `placed` and `cancelled` are used until the restaurant app exists."
+      },
+      "Order": {
+        "type": "object",
+        "required": [
+          "id",
+          "number",
+          "status",
+          "restaurant",
+          "items",
+          "currency",
+          "subtotal",
+          "deliveryFee",
+          "total",
+          "paymentMethod",
+          "address",
+          "phone",
+          "note",
+          "placedAt",
+          "cancelledAt",
+          "canCancel"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "number": {
+            "type": "integer",
+            "example": 1001,
+            "description": "Short number to show, e.g. #1001."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "restaurant": {
+            "$ref": "#/components/schemas/OrderRestaurant"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderItem"
+            }
+          },
+          "currency": {
+            "type": "string",
+            "example": "EGP"
+          },
+          "subtotal": {
+            "type": "integer"
+          },
+          "deliveryFee": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "paymentMethod": {
+            "type": "string",
+            "enum": [
+              "cash"
+            ]
+          },
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "phone": {
+            "type": "string",
+            "example": "+201012345678",
+            "description": "E.164"
+          },
+          "note": {
+            "type": "string",
+            "nullable": true
+          },
+          "placedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cancelledAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "canCancel": {
+            "type": "boolean",
+            "description": "True while `placed`."
+          }
+        }
+      },
+      "OrderResponse": {
+        "type": "object",
+        "required": [
+          "order"
+        ],
+        "properties": {
+          "order": {
+            "$ref": "#/components/schemas/Order"
+          }
+        }
+      },
+      "OrderSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "number",
+          "status",
+          "restaurant",
+          "itemCount",
+          "currency",
+          "total",
+          "placedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "restaurant": {
+            "$ref": "#/components/schemas/OrderRestaurant"
+          },
+          "itemCount": {
+            "type": "integer",
+            "description": "Sum of quantities."
+          },
+          "currency": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "placedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "OrderPage": {
+        "type": "object",
+        "required": [
+          "orders",
+          "page",
+          "limit",
+          "total"
+        ],
+        "properties": {
+          "orders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderSummary"
+            }
+          },
+          "page": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer",
+            "description": "Orders across all pages."
           }
         }
       }

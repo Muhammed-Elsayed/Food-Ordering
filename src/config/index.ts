@@ -58,3 +58,10 @@ export const registrationConfig = {
 export const passwordResetConfig = {
   tokenExpiresIn: 10 * 60,
 };
+
+// maxQuantity and maxNoteLength match the CHECK constraints on cart_items and orders.
+export const cartConfig = {
+  maxQuantity: 20,
+  maxNoteLength: 200,
+  maxLines: 30,
+};

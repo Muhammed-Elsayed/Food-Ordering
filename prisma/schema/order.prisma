@@ -1,0 +1,60 @@
+// The whole lifecycle is listed now so it never needs a breaking migration. For now only
+// placed and cancelled are used; the merchant app will move orders through the rest.
+enum OrderStatus {
+  placed
+  accepted
+  preparing
+  out_for_delivery
+  delivered
+  cancelled
+  rejected
+
+  @@map("order_status")
+}
+
+// Card comes later.
+enum PaymentMethod {
+  cash
+
+  @@map("payment_method")
+}
+
+// A placed order. Names and prices are copied from the menu at checkout (order_items), so
+// later menu changes never change what an order says. Money is in the smallest unit of
+// `currency`. Orders are never deleted: a restaurant or user with orders cannot be deleted.
+model Order {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  // Short number shown to people (#1001); the sequence starts at 1001 (see the migration).
+  number        Int           @unique(map: "orders_number_key") @default(autoincrement())
+  userId        String        @map("user_id") @db.Uuid
+  user          User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  restaurantId  String        @map("restaurant_id") @db.Uuid
+  restaurant    Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  status        OrderStatus   @default(placed)
+  paymentMethod PaymentMethod @map("payment_method")
+  currency      String        @db.Char(3)
+  subtotal      Int
+  deliveryFee   Int           @map("delivery_fee")
+  total         Int
+  // Entered at checkout and kept only on the order (no saved addresses yet).
+  phone         String
+  area          String
+  street        String
+  building      String
+  floor         String?
+  apartment     String?
+  landmark      String?
+  addressNotes  String?       @map("address_notes")
+  latitude      Float?
+  longitude     Float?
+  // For the restaurant, such as "no onions on anything".
+  note          String?
+  placedAt      DateTime      @default(now()) @map("placed_at") @db.Timestamptz(6)
+  cancelledAt   DateTime?     @map("cancelled_at") @db.Timestamptz(6)
+  updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  items         OrderItem[]
+
+  @@index([userId, placedAt], map: "orders_user_id_placed_at_idx")
+  @@index([restaurantId, placedAt], map: "orders_restaurant_id_placed_at_idx")
+  @@map("orders")
+}

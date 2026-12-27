@@ -25,6 +25,8 @@ model Restaurant {
   sections           MenuSection[]
   items              MenuItem[]
   optionGroups       OptionGroup[]
+  carts              Cart[]
+  orders             Order[]
 
   @@map("restaurants")
 }

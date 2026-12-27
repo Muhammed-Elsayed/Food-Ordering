@@ -16,7 +16,8 @@ test('access tokens last 15 minutes and refresh tokens 1 day', async () => {
   const { app, session } = await signedUp();
   const payload = jwt.verify(session.accessToken, jwtSecret, { algorithms: ['HS256'], audience: 'access' });
   assert.equal(payload.exp - payload.iat, 900);
-  assert.equal(app.sessions[0].expiresAt - Date.now() > 86_390_000, true);
+  // The app's clock stays at setup time while the real one runs on, so allow a slow (parallel) run a minute.
+  assert.equal(app.sessions[0].expiresAt - Date.now() > 86_340_000, true);
   assert.match(app.sessions[0].refreshTokenHash, /^[0-9a-f]{64}$/);
   assert.notEqual(app.sessions[0].refreshTokenHash, session.refreshToken);
 });
