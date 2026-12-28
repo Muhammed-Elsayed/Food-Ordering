@@ -45,6 +45,7 @@ function createDatabase(options) {
     pendingRegistration: [],
     emailCode: [],
     cart: [], cartItem: [], cartItemOption: [], order: [], orderItem: [], orderItemOption: [],
+    orderEvent: [], restaurantMember: [],
     ...Object.fromEntries(Object.entries(catalogDefaults).map(([table, columns]) =>
       [table, (options.catalog?.[table] ?? []).map(row => ({ ...columns, ...row }))])),
   };
@@ -53,6 +54,7 @@ function createDatabase(options) {
     pendingRegistration: [['id']], emailCode: [['email', 'purpose']],
     cart: [['id'], ['userId']], cartItem: [['id']], cartItemOption: [['cartItemId', 'menuOptionId']],
     order: [['id'], ['number']], orderItem: [['id']], orderItemOption: [['id']],
+    orderEvent: [['id'], ['orderId', 'status']], restaurantMember: [['userId', 'restaurantId']],
   };
   // Like PostgreSQL defaults: generated ids, the order number sequence, and timestamps. Each
   // timestamp is a millisecond later than the last, so ordering by them is deterministic.
@@ -67,14 +69,16 @@ function createDatabase(options) {
     cart: () => ({ id: randomUUID(), createdAt: tick(), updatedAt: tick() }),
     cartItem: () => ({ id: randomUUID(), note: null, createdAt: tick(), updatedAt: tick() }),
     cartItemOption: () => ({}),
-    order: () => ({ id: randomUUID(), number: nextOrderNumber++, status: 'placed', placedAt: tick(), cancelledAt: null, updatedAt: tick() }),
+    order: () => ({ id: randomUUID(), number: nextOrderNumber++, status: 'placed', placedAt: tick(), cancelledAt: null, rejectReason: null, updatedAt: tick() }),
     orderItem: () => ({ id: randomUUID() }),
     orderItemOption: () => ({ id: randomUUID() }),
+    orderEvent: () => ({ id: randomUUID(), createdAt: tick() }),
+    restaurantMember: () => ({ createdAt: tick(), updatedAt: tick() }),
   };
   // ON DELETE CASCADE: deleting a row deletes the rows that point at it.
   const cascades = {
     cart: [['cartItem', 'cartId']], cartItem: [['cartItemOption', 'cartItemId']],
-    order: [['orderItem', 'orderId']], orderItem: [['orderItemOption', 'orderItemId']],
+    order: [['orderItem', 'orderId'], ['orderEvent', 'orderId']], orderItem: [['orderItemOption', 'orderItemId']],
   };
   // Relation fields: the table they point at, whether there are many, and how rows are linked.
   const relations = {
@@ -107,7 +111,10 @@ function createDatabase(options) {
     order: {
       restaurant: { table: 'restaurant', where: row => ({ id: row.restaurantId }) },
       items: { table: 'orderItem', many: true, where: row => ({ orderId: row.id }) },
+      events: { table: 'orderEvent', many: true, where: row => ({ orderId: row.id }) },
     },
+    orderEvent: { changedBy: { table: 'user', where: row => ({ id: row.changedById }) } },
+    restaurantMember: { restaurant: { table: 'restaurant', where: row => ({ id: row.restaurantId }) } },
     orderItem: { options: { table: 'orderItemOption', many: true, where: row => ({ orderItemId: row.id }) } },
   };
   const related = (table, key, row) => {
@@ -399,7 +406,13 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
     }
     return modules.get(file);
   }
-  load(path.join(dist, 'index.js'));
+  if (options.missingJwtSecret || options.missingOtpSecret || options.shortSecrets) {
+    // index.js refuses to start without the secrets; this tests what the routes answer anyway.
+    load(path.join(dist, 'app.js')).createApp();
+    load(path.join(dist, 'db/redis.js')).redis.connect();
+  } else {
+    load(path.join(dist, 'index.js'));
+  }
   function response() {
     const listeners = {};
     return {
@@ -447,7 +460,7 @@ function setup(reply = { access_token: 'private-token', id_token: 'private-id-to
       return [key, values.length > 1 ? values : values[0]];
     }));
     const { handlers, params } = findRoute(pathname, req.method);
-    req = { headers: {}, ip: '203.0.113.10', app: { get() {} }, query, params, ...req };
+    req = { url: path, headers: {}, ip: '203.0.113.10', app: { get() {} }, query, params, ...req };
     try {
       for (const handler of [...appMiddleware, ...handlers]) {
         let proceed = false;

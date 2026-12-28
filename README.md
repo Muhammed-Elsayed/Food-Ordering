@@ -4,7 +4,8 @@ A food ordering backend in the spirit of DoorDash, built step by step with Expre
 TypeScript, Prisma 7, and PostgreSQL.
 
 > **Status:** early development. Accounts, authentication, browsing restaurants and menus, the
-> cart, and cash checkout are done; the restaurant (merchant) app comes next.
+> cart, cash checkout, and restaurant teams handling orders are done; editing menus through the API
+> comes next.
 
 ## Features
 
@@ -15,14 +16,15 @@ TypeScript, Prisma 7, and PostgreSQL.
 - **Change password** while logged in: keeps the current device signed in, signs out the
   others, and emails the owner.
 - **Forgot password**: an 8-digit code by email, exchanged for a single-use reset token. The
-  answer never reveals whether an email has an account, and a reset signs out every device.
+  answer never reveals whether an email has an account. A reset signs out every device and
+  emails the owner.
 - **Sessions on multiple devices**: 15-minute access tokens and 1-day refresh tokens that
   rotate on every use. Logout signs out every device.
 - **One login method per account**: an email registered with Google can't log in with a
   password, and the other way round. The API tells the client which method to use.
 - **Works on several servers**: pending Google logins live in Redis, so any server can
   finish a login that another one started.
-- **Abuse protection**: per-IP and per-email rate limits, argon2id password hashing, and
+- **Abuse protection**: rate limits per IP, email, and account, argon2id password hashing, and
   login responses that take as long for unknown emails as for wrong passwords.
 - **Restaurants and menus**: categories, restaurants with opening hours and an open/closed
   status in the restaurant's own time zone, and menus with sections, items, and shared option
@@ -36,6 +38,9 @@ TypeScript, Prisma 7, and PostgreSQL.
   keeps copies of names and prices, so later menu changes never change it. A double tap on
   "Place order" can't create two orders.
 - **Order history and cancelling** while the order is still placed.
+- **Restaurant teams**: members with a role per restaurant see incoming orders and accept, reject,
+  prepare, and send them out. Every status change is recorded with who made it and when, and two
+  people acting at once can't both win.
 - **Database constraints** for normalized emails, E.164 phone numbers, hashed tokens and
   codes, cart lines that match their cart's restaurant, and order totals that add up.
 
@@ -43,7 +48,7 @@ TypeScript, Prisma 7, and PostgreSQL.
 
 ### Requirements
 
-- Node.js 22 or later
+- Node.js 22.12 or later in the 22 line, or 24 or later (Prisma 7 does not support 23)
 - PostgreSQL 14 or later
 - Redis 6.2 or later (only for Continue with Google)
 - A Google Cloud OAuth client of type **Web application** (only for Continue with Google)
@@ -98,7 +103,8 @@ callback answer `503` and the client keeps reconnecting; everything else works.
 | `REDIS_URL` | for Google | e.g. `redis://localhost:6379`. Use `rediss://` for TLS (ElastiCache in transit encryption) |
 | `OAUTH_REDIRECT_URI` | no | Defaults to `http://localhost:3000/auth/google/callback`; register the same URL with Google |
 | `TRUST_PROXY_HOPS` | no | Proxies in front of the API, e.g. `1` behind one AWS load balancer. Defaults to `0`. Rate limits use the client IP this gives; a number too high lets clients pick their own IP |
-| `PORT` | no | Defaults to `3000` |
+| `PORT` | no | 1 to 65535. Defaults to `3000` |
+| `NODE_ENV` | no | `production` is refused until real emails are set up (see below) |
 
 Generate a random secret with:
 
@@ -106,8 +112,29 @@ Generate a random secret with:
 node -e "console.log(require('node:crypto').randomBytes(64).toString('base64url'))"
 ```
 
+The server refuses to start, and lists what to fix, when a secret is missing or too short or
+`PORT` is invalid.
+
 > Emails are not sent yet. In development, verification codes are printed to the server
-> console.
+> console. With `NODE_ENV=production` the server refuses to start until an email provider is
+> added in `src/utilities/email.ts`.
+
+### Running a build
+
+`npm start` runs the compiled app and does not build it. Build with the development packages
+installed, then remove them. `DATABASE_URL` must be set for the build too, although the build
+does not connect:
+
+```bash
+npm ci
+npm run build
+npm prune --omit=dev
+npm run db:deploy    # apply new migrations
+npm start
+```
+
+Behind a load balancer, set `TRUST_PROXY_HOPS`. Without it every customer shares one rate limit;
+the log then shows `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR`.
 
 ## API
 
@@ -117,7 +144,8 @@ To try the API in Apidog, Postman, or Swagger UI, import
 (ready-to-send requests that save the tokens for you).
 
 All bodies are JSON. Errors look like `{ "error": "BadRequestError", "message": "..." }`,
-sometimes with more fields such as `fields`, `signInMethod`, or `attemptsLeft`.
+sometimes with more fields such as `fields`, `signInMethod`, `attemptsLeft`, `issues`, or `status`.
+The two Google routes answer their own failures with only a `message`.
 
 | Method and path | Auth | Body | Success |
 | --- | --- | --- | --- |
@@ -146,7 +174,13 @@ sometimes with more fields such as `fields`, `signInMethod`, or `attemptsLeft`.
 | `POST /orders` | Bearer | `address, phone, paymentMethod, note?, expectedTotal` | `201 { order }` |
 | `GET /orders?page=&limit=` | Bearer | | `200 { orders, page, limit, total }` |
 | `GET /orders/:id` | Bearer | | `200 { order }`, or `404` |
-| `POST /orders/:id/cancel` | Bearer | | `200 { order }`, or `409` once accepted |
+| `POST /orders/:id/cancel` | Bearer | | `200 { order }`, or `409` once it is no longer `placed` |
+| `GET /merchant/restaurants` | Bearer | | `200 { restaurants }`: where I work, with my role in each |
+| `GET /merchant/restaurants/:restaurantId/orders?tab=&page=&limit=` | Team | | `200 { orders, page, limit, total }` |
+| `GET /merchant/restaurants/:restaurantId/orders/:orderId` | Team | | `200 { order }` with its `history` |
+| `PATCH /merchant/restaurants/:restaurantId/orders/:orderId` | Team | `status, reason?` | `200 { order }`, or `409` if it already moved |
+
+**Team** means a Bearer token of someone on that restaurant's team; everyone else gets a `404`.
 
 A session response looks like this:
 
@@ -190,19 +224,21 @@ format, for example `+201001234567`.
 ### Change password
 
 `POST /auth/password/change` with the access token and `{ currentPassword, newPassword }`.
-No email code is needed: the current password is the proof. The current tokens keep working; every other device is signed out, and the owner gets an
-email. A wrong current password returns `400` with `fields.currentPassword` (not `401`, so
-clients don't mistake it for an expired token). Google accounts get `409`.
+No email code is needed: the current password is the proof. The current tokens keep working; every
+other device is signed out, and the owner gets an email. A wrong current password returns `400`
+with `fields.currentPassword` (not `401`, so clients don't mistake it for an expired token).
+Google accounts get `409`.
 
 ### Forgot password
 
 1. `POST /auth/password/forgot`. Always answers `202` with the same body. Password accounts get
-   an 8-digit code valid for 10 minutes; Google accounts get a reminder to use Google. Asking
-   again within a minute sends nothing new.
+   an 8-digit code valid for 10 minutes, at most one a minute; Google accounts get a reminder to
+   use Google.
 2. `POST /auth/password/verify-code` with the code. Any failure returns the same `400`; five
    wrong codes end the code. Success returns a `resetToken` valid for 10 minutes.
 3. `POST /auth/password/reset` with the `resetToken` and `newPassword`. Every existing session
-   ends, and the response is a new session for this device. The reset token works once.
+   ends, the owner gets an email about the change, and the response is a new session for this
+   device. The reset token works once.
 
 ### Browsing restaurants
 
@@ -232,8 +268,8 @@ needs the access token.
    item with the same options and note again adds to that line (at most 20 of an item); anything
    different is a new line (at most 30).
 2. `GET /cart` returns the lines with today's prices, the subtotal, delivery fee, total, and
-   `issues`. Each response to a cart change returns the same cart, so the app doesn't need to ask
-   again.
+   `issues`. Adding, changing, and removing a line return the same cart, so the app doesn't need to
+   ask again.
 3. `PATCH /cart/items/:id` changes a line's quantity or note; `DELETE /cart/items/:id` removes it.
    To change a line's options, remove it and add the item again.
 
@@ -284,17 +320,57 @@ and `notes` (optional), and optional `latitude` and `longitude` (both or neither
 an Egyptian mobile number in local (`01012345678`) or international (`+201012345678`) form and
 is stored internationally. Payment is `cash` only for now.
 
-Orders have a short `number` to show (`#1001`) and a `status`. Only `placed` and `cancelled` are
-used until the restaurant app exists; the rest of the lifecycle (`accepted`, `preparing`,
-`out_for_delivery`, `delivered`, `rejected`) is already in the schema. `GET /orders` lists the
+Orders have a short `number` to show (`#1001`) and a `status`, which the restaurant moves along
+(see below). A rejected order has a `rejectReason` to show the customer. `GET /orders` lists the
 customer's orders, newest first. `POST /orders/:id/cancel` works while the order is `placed`
 (`canCancel` is true). Another customer's order is always `404`.
 
+### Restaurant teams
+
+Anyone with an account can be on a restaurant's team, with one role per restaurant: `owner`,
+`manager`, or `staff`. All three can handle orders; the roles will differ once menus can be edited.
+Add someone, or change their role, from the command line (they sign up first):
+
+```bash
+npm run member:add -- mona@example.com buffalo-burger owner
+```
+
+Remove someone from the team (their account stays):
+
+```bash
+npm run member:remove -- mona@example.com buffalo-burger
+```
+
+Membership is read from the database on every request, so they lose access at once.
+
+The order list has three tabs:
+
+| `tab` | Orders | Sorted |
+| --- | --- | --- |
+| `new` (default) | `placed` | Oldest first |
+| `in_progress` | `accepted`, `preparing` | Oldest first |
+| `done` | `out_for_delivery`, `delivered`, `rejected`, `cancelled` | Newest first |
+
+One order also shows the customer's phone and address, and a `history` of every status with who set
+it and when. `PATCH` moves an order with `{ "status": "accepted" }`, or rejects it with
+`{ "status": "rejected", "reason": "We ran out of dough." }`:
+
+```
+placed → accepted → preparing → out_for_delivery
+   ├→ rejected  (by the restaurant, with a reason)
+   └→ cancelled (by the customer)
+```
+
+Steps can't be skipped or reversed. When the order has already moved (a colleague was faster, or
+the customer cancelled), the answer is `409 OrderStatusConflictError` with the current `status`.
+Nothing sets `delivered` yet.
+
 ### Rate limits
 
-Over a limit, the API returns `429` with a `Retry-After` header.
+Over a limit, the API returns `429` with a `Retry-After` header. Counts are kept in each server's
+memory: they reset on restart and are not shared between servers.
 
-| Endpoint | Per IP | Per email |
+| Endpoint | Per IP | Per email, code, or account |
 | --- | --- | --- |
 | `POST /auth/login` | 20 per 15 min | 5 failed per 15 min |
 | `POST /auth/register` | 10 per hour | 5 per hour |
@@ -308,13 +384,17 @@ Over a limit, the API returns `429` with a `Retry-After` header.
 | `GET /auth/google` | 20 per 15 min | |
 | `POST`, `PATCH`, `DELETE /cart/items` | | 300 per 15 min (per user) |
 | `POST /orders` | | 20 per hour (per user) |
+| `PATCH /merchant/.../orders/:orderId` | | 600 per 15 min (per user) |
 
 ## Tests
 
 ```bash
 npm test          # unit and API tests, no database, Redis, or network needed
-npm run test:db   # database constraint tests against DATABASE_URL (rolled back)
+npm run test:db   # constraint, query, and concurrency tests against DATABASE_URL
 ```
+
+`test:db` rolls back what it writes, except for its two concurrency tests: they save their own test
+rows and delete them at the end. Use a development database.
 
 ## Project structure
 
@@ -324,12 +404,15 @@ src/
   routes/            endpoints
   controllers/       HTTP handling
   services/          business rules and database queries
-  middleware/        auth, Google OAuth, rate limits, validation, errors
+  middleware/        auth, team membership, Google OAuth, rate limits, validation, errors
   schemas/           types and request validation
-  utilities/         errors, passwords, tokens, codes, email
+  utilities/         errors, passwords, tokens, codes, email, opening hours
   config/            settings from the environment
+  db/                PostgreSQL (Prisma) and Redis clients
 prisma/              database schema, migrations, and the sample-data seed
-tests/
+scripts/             API docs generator and the member:add and member:remove commands
+docs/api/            generated OpenAPI spec and Postman collection
+tests/               API tests and database tests
 ```
 
 ## Roadmap
@@ -343,7 +426,8 @@ tests/
 - [x] Browsing restaurants and menus
 - [x] Cart and cash checkout
 - [x] Order history and cancelling
-- [ ] Merchant app: manage menus and accept incoming orders
+- [x] Restaurant teams: accept, reject, and move incoming orders
+- [ ] Restaurant teams: edit menus and settings, invite members
 - [ ] Card payments
 - [ ] Delivery and order tracking
 

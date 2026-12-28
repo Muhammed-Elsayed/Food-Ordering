@@ -136,7 +136,8 @@ export class AuthService {
     return { resetToken, expiresIn: passwordResetConfig.tokenExpiresIn };
   }
 
-  // Ends every session (whoever knew the old password is signed out) and logs this device in.
+  // Ends every session (whoever knew the old password is signed out), logs this device in, and
+  // tells the owner by email.
   async resetPassword({ resetToken, newPassword }: ResetPasswordInput): Promise<AuthSession> {
     const payload = readPasswordResetToken(resetToken);
     if (!payload) throw resetExpired();
@@ -150,6 +151,7 @@ export class AuthService {
     const { accessToken, refreshToken, session } = this.newSession(payload.sub);
     const user = await this.users.replacePassword(payload.sub, account.passwordHash, newHash, session);
     if (!user) throw resetExpired();
+    await this.email.sendPasswordChangedNotice(account.email);
     return sessionResponse(accessToken, refreshToken, user);
   }
 

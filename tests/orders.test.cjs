@@ -1,11 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { shop, ids, plain, largeWithOlives, address } = require('./shop-fixtures.cjs');
-
-// A large Margherita with olives (215.00) plus 25.00 delivery.
-const checkout = (overrides = {}) => ({
-  address, phone: '0101 234 5678', paymentMethod: 'cash', note: 'Ring twice', expectedTotal: 24000, ...overrides,
-});
+const { shop, ids, plain, largeWithOlives, address, checkout } = require('./shop-fixtures.cjs');
 
 test('placing an order copies the cart into the order and empties the cart', async () => {
   const { app, sara } = await shop();
@@ -23,7 +18,7 @@ test('placing an order copies the cart into the order and empties the cart', asy
       area: 'Maadi', street: '9 Road 233', building: '12', floor: null, apartment: '7', landmark: 'Next to the bakery',
       notes: null, latitude: null, longitude: null,
     },
-    phone: '+201012345678', note: 'Ring twice', placedAt: undefined, cancelledAt: null, canCancel: true, items: undefined,
+    phone: '+201012345678', note: 'Ring twice', placedAt: undefined, cancelledAt: null, rejectReason: null, canCancel: true, items: undefined,
   });
   assert.deepEqual(order.items.map(({ id, ...item }) => item), [{
     menuItemId: ids.margherita, name: 'Margherita', itemPrice: 14000, unitPrice: 21500, quantity: 1, lineTotal: 21500,

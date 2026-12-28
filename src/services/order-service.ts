@@ -9,10 +9,11 @@ import { cartSelect, summarizeCart } from "./cart-service.js";
 
 const restaurantSelect = { select: { id: true, slug: true, name: true, logoUrl: true } } as const;
 
-const orderSelect = {
+export const orderSelect = {
   id: true, number: true, status: true, currency: true, subtotal: true, deliveryFee: true, total: true,
   paymentMethod: true, phone: true, area: true, street: true, building: true, floor: true, apartment: true,
   landmark: true, addressNotes: true, latitude: true, longitude: true, note: true, placedAt: true, cancelledAt: true,
+  rejectReason: true,
   restaurant: restaurantSelect,
   items: {
     orderBy: { position: "asc" },
@@ -31,7 +32,7 @@ const summarySelect = {
 
 type OrderRow = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
 
-const toPublicOrder = ({
+export const toPublicOrder = ({
   area, street, building, floor, apartment, landmark, addressNotes, latitude, longitude, ...order
 }: OrderRow): PublicOrder => ({
   ...order,
@@ -39,7 +40,7 @@ const toPublicOrder = ({
   canCancel: order.status === "placed",
 });
 
-const notFound = () => WebError.NotFound("This order does not exist.");
+export const orderNotFound = () => WebError.NotFound("This order does not exist.");
 
 export class OrderService {
   constructor(private readonly db: Database) {}
@@ -73,6 +74,7 @@ export class OrderService {
           phone: input.phone, area: address.area, street: address.street, building: address.building,
           floor: address.floor, apartment: address.apartment, landmark: address.landmark,
           addressNotes: address.notes, latitude: address.latitude, longitude: address.longitude, note: input.note,
+          events: { create: [{ status: "placed", changedById: userId }] },
           items: {
             create: summary.items.map((line, position) => ({
               menuItemId: line.menuItemId, position, name: line.name,
@@ -114,7 +116,7 @@ export class OrderService {
   async get(userId: string, orderId: string): Promise<PublicOrder> {
     const id = readUuid(orderId);
     const order = id ? await this.db.client.order.findFirst({ where: { id, userId }, select: orderSelect }) : null;
-    if (!order) throw notFound();
+    if (!order) throw orderNotFound();
     return toPublicOrder(order);
   }
 
@@ -122,15 +124,18 @@ export class OrderService {
   // overwrite a status the restaurant set at the same moment.
   async cancel(userId: string, orderId: string): Promise<PublicOrder> {
     const id = readUuid(orderId);
-    if (!id) throw notFound();
-    const { count } = await this.db.client.order.updateMany({
-      where: { id, userId, status: "placed" }, data: { status: "cancelled", cancelledAt: new Date() },
+    if (!id) throw orderNotFound();
+    await this.db.client.$transaction(async (tx) => {
+      const { count } = await tx.order.updateMany({
+        where: { id, userId, status: "placed" }, data: { status: "cancelled", cancelledAt: new Date() },
+      });
+      if (!count) {
+        const exists = await tx.order.count({ where: { id, userId } });
+        if (!exists) throw orderNotFound();
+        throw WebError.Conflict("This order can no longer be cancelled.");
+      }
+      await tx.orderEvent.create({ data: { orderId: id, status: "cancelled", changedById: userId } });
     });
-    if (!count) {
-      const exists = await this.db.client.order.count({ where: { id, userId } });
-      if (!exists) throw notFound();
-      throw WebError.Conflict("This order can no longer be cancelled.");
-    }
     return this.get(userId, id);
   }
 }

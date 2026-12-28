@@ -62,15 +62,21 @@ const largeWithOlives = { menuItemId: ids.margherita, optionIds: [ids.large, ids
 
 const address = { area: 'Maadi', street: '9 Road 233', building: '12', floor: '3', apartment: '7', landmark: 'Next to the bakery' };
 
+// A checkout for one largeWithOlives: 215.00 plus 25.00 delivery.
+const checkout = (overrides = {}) => ({
+  address, phone: '0101 234 5678', paymentMethod: 'cash', note: 'Ring twice', expectedTotal: 24000, ...overrides,
+});
+
 // A fresh app with the menu and a signed-up customer. Every helper sends that customer's token.
+// member() signs up someone on a restaurant's team; their helpers use the /merchant endpoints.
 async function shop() {
   const app = setup(undefined, { users: [], catalog });
-  const customer = async email => {
-    const session = (await app.signUp({ email, password: 'correct horse battery', firstName: 'Sara', lastName: 'Adel' })).body;
+  const customer = async (email, firstName = 'Sara', lastName = 'Adel') => {
+    const session = (await app.signUp({ email, password: 'correct horse battery', firstName, lastName })).body;
     const authorization = `Bearer ${session.accessToken}`;
     const call = (method, path, body) => app.call(method, path, { body, authorization });
     return {
-      authorization,
+      authorization, call, userId: session.user.id,
       cart: () => call('GET', '/cart'),
       add: body => call('POST', '/cart/items', body),
       update: (lineId, body) => call('PATCH', `/cart/items/${lineId}`, body),
@@ -82,7 +88,19 @@ async function shop() {
       cancel: orderId => call('POST', `/orders/${orderId}/cancel`),
     };
   };
-  return { app, customer, sara: await customer('sara@example.com') };
+  const member = async (firstName, role, restaurantId = ids.pizzaHut) => {
+    const person = await customer(`${firstName.toLowerCase()}@example.com`, firstName, 'Team');
+    app.table('restaurantMember').push({ userId: person.userId, restaurantId, role });
+    const orders = `/merchant/restaurants/${restaurantId}/orders`;
+    return {
+      ...person,
+      restaurants: () => person.call('GET', '/merchant/restaurants'),
+      list: (query = '') => person.call('GET', orders + query),
+      open: orderId => person.call('GET', `${orders}/${orderId}`),
+      move: (orderId, status, reason) => person.call('PATCH', `${orders}/${orderId}`, { status, reason }),
+    };
+  };
+  return { app, customer, member, sara: await customer('sara@example.com') };
 }
 
-module.exports = { shop, ids, plain, largeWithOlives, address };
+module.exports = { shop, ids, plain, largeWithOlives, address, checkout };

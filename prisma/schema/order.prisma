@@ -1,5 +1,5 @@
-// The whole lifecycle is listed now so it never needs a breaking migration. For now only
-// placed and cancelled are used; the merchant app will move orders through the rest.
+// placed -> accepted -> preparing -> out_for_delivery, or placed -> rejected (by the restaurant)
+// or placed -> cancelled (by the customer). Nothing sets delivered yet.
 enum OrderStatus {
   placed
   accepted
@@ -51,10 +51,14 @@ model Order {
   note          String?
   placedAt      DateTime      @default(now()) @map("placed_at") @db.Timestamptz(6)
   cancelledAt   DateTime?     @map("cancelled_at") @db.Timestamptz(6)
+  // Set exactly when the restaurant rejects the order; the customer sees it.
+  rejectReason  String?       @map("reject_reason")
   updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   items         OrderItem[]
+  events        OrderEvent[]
 
   @@index([userId, placedAt], map: "orders_user_id_placed_at_idx")
   @@index([restaurantId, placedAt], map: "orders_restaurant_id_placed_at_idx")
+  @@index([restaurantId, status, placedAt], map: "orders_restaurant_id_status_placed_at_idx")
   @@map("orders")
 }

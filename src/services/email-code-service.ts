@@ -24,6 +24,8 @@ export class EmailCodeService {
       codeHash: hashCode(purpose, email, code), codeSentAt: new Date(),
       expiresAt: secondsFromNow(otpConfig.codeExpiresIn), attempts: 0,
     };
+    // Also clears expired codes, whoever they were for, so they do not pile up.
+    await this.db.client.emailCode.deleteMany({ where: { expiresAt: { lte: new Date() } } });
     await this.db.client.emailCode.upsert({ where: key, create: { email, purpose, ...fields }, update: fields });
     await this.email.sendPasswordResetCode(email, code);
     return 0;

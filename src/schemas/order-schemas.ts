@@ -73,6 +73,8 @@ export interface PublicOrder {
   note: string | null;
   placedAt: Date;
   cancelledAt: Date | null;
+  // The restaurant's reason, only when the status is rejected.
+  rejectReason: string | null;
   canCancel: boolean;
 }
 

@@ -56,6 +56,7 @@ test('the full reset: code, reset token, new password, every old session ended, 
   assert.equal(res.body.user.email, email);
   assert.equal(res.body.user.emailVerified, true);
   assert.equal(app.sessions.length, 1);
+  assert.match(app.emails.at(-1), /To: cook@example.com .*password was changed/);
   assert.equal((await app.me(`Bearer ${res.body.accessToken}`)).statusCode, 200);
   for (const device of [phone, laptop]) {
     assert.equal((await app.me(`Bearer ${device.accessToken}`)).statusCode, 401);
@@ -156,4 +157,13 @@ test('one email gets 5 reset requests per hour', async () => {
   const res = await app.forgotPassword({ email }, '198.51.100.6');
   assert.equal(res.statusCode, 429);
   assert.match(res.body.message, /password reset requests for this email/);
+});
+
+test('sending a code clears expired codes of other accounts', async () => {
+  const { app } = await passwordAccount();
+  await app.signUp({ ...account, email: 'other@example.com' });
+  await app.forgotPassword({ email: 'other@example.com' });
+  app.advance(10 * 60);
+  await app.forgotPassword({ email });
+  assert.deepEqual(app.emailCodes.map(row => row.email), [email]);
 });

@@ -3,7 +3,7 @@
 PostgreSQL, managed with Prisma 7. Models are in `prisma/schema` (one file per model) and
 migrations in `prisma/migrations`. The generated client is written to `src/db/generated`
 during `npm run build`. `prisma.config.ts` points the CLI at these folders and reads
-`DATABASE_URL` from `.env`.
+`DATABASE_URL` from the environment or `.env`; it must be set even for the build.
 
 ## Local setup
 
@@ -40,6 +40,9 @@ during `npm run build`. `prisma.config.ts` points the CLI at these folders and r
    The seed (`prisma/seed.ts`) gives every row a fixed id derived from its name, so running it
    again resets those rows to the seed's values instead of adding copies. Rows you add yourself
    are left alone. `npx prisma migrate reset` also runs it after re-creating the database.
+
+   Don't re-run the seed on a live database: it overwrites the prices, availability, and opening
+   hours of the seeded restaurants.
 
 ## Changing the schema
 
@@ -111,7 +114,8 @@ Sign-up codes are stored on `pending_registrations`.
 | `created_at` | Timestamp |
 
 Sending a new code replaces the row and resets `attempts`. A row is deleted once its code is
-used. To add a new kind of code, add a value to the enum in a migration.
+used, and expired rows are deleted whenever any code is sent. To add a new kind of code, add a
+value to the enum in a migration.
 
 ### `pending_registrations`
 
@@ -134,8 +138,7 @@ only after the code is verified, with the details of the row whose code was ente
 
 A row is never changed by another sign-up: that is what stops someone from replacing the
 password behind a code the owner already received. When a sign-up is verified, every row
-for that email is deleted. Rows older than an hour are deleted when the same email signs up
-again; rows for emails that never come back stay for now.
+for that email is deleted. Rows older than an hour are deleted whenever anyone signs up.
 
 ### Restaurants and menus
 
@@ -204,10 +207,19 @@ has orders can't be deleted (`ON DELETE RESTRICT`): deactivate it instead.
 | `orders` | `number` is the short number shown to people, from a sequence that starts at 1001. Numbers only go up, but they can skip: a failed or rolled-back insert uses one too. `status` (enum `order_status`: `placed`, `accepted`, `preparing`, `out_for_delivery`, `delivered`, `cancelled`, `rejected`), `payment_method` (enum `payment_method`: `cash`; card comes later), `currency`, `subtotal`, `delivery_fee`, and `total`, which must equal `subtotal + delivery_fee`. The delivery `phone` (E.164) and address (`area`, `street`, `building`, optional `floor`, `apartment`, `landmark`, `address_notes`, and `latitude`/`longitude` together or not at all) are entered at checkout and stored only here. `cancelled_at` is set exactly when the status is `cancelled` |
 | `order_items` | `name`, `item_price` (the item alone), `unit_price` (with options, never less than `item_price`), `quantity`, `line_total` (= `unit_price × quantity`), `note`, and `position` to keep the cart's order. `menu_item_id` is only a link back to the menu and becomes null if that menu item is deleted |
 | `order_item_options` | `group_name`, `name`, and `extra_price` as they were, plus `position`. `menu_option_id` becomes null if the option is deleted |
+| `order_events` | One row per status the order reached: `status`, `changed_by_id` (null if that account is deleted), and `created_at`. Unique per order and status, because an order never returns to a status |
 
-Only `placed` and `cancelled` are used until the restaurant app moves orders along. A customer
-cancel is an `UPDATE ... WHERE status = 'placed'`, so it can never overwrite a status the
-restaurant set at the same moment.
+Every status change is an `UPDATE ... WHERE status = <the step before>`, in one transaction with
+its `order_events` row. If the restaurant and the customer act at the same moment, the first one
+wins and the other changes nothing. `reject_reason` is set exactly when the status is `rejected`.
+Nothing sets `delivered` yet.
+
+### Restaurant members
+
+`restaurant_members` links `users` to `restaurants` with a `role` (enum `restaurant_role`: `owner`,
+`manager`, `staff`), one row per person and restaurant. The role is on the membership, not the user,
+so one person can have different roles at two restaurants. Add members with `npm run member:add`
+and remove them with `npm run member:remove`.
 
 ## Verification
 
@@ -217,6 +229,6 @@ npm run db:check      # the app can connect
 npm run test:db       # constraint tests, inside a transaction that is rolled back
 ```
 
-`test:db` also runs a concurrency test that needs committed rows on separate connections: it
-creates its own user and restaurant, sends parallel cart adds and checkouts, and deletes what it
-created at the end. Each run advances the order number sequence, so local order numbers skip.
+`test:db` also runs two concurrency tests that need committed rows on separate connections: they
+create their own user and restaurant, send parallel requests (cart adds and checkouts; accept,
+reject, and cancel), and delete what they created at the end. Each run advances the order number sequence, so local order numbers skip.

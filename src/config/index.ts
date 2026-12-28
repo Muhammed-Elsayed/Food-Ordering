@@ -47,6 +47,24 @@ export const otpConfig = {
   resendCooldown: 60,
 };
 
+// What stops the server from starting (see index.ts), one message per problem.
+export function configProblems() {
+  const problems: string[] = [];
+  if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push("PORT must be a number from 1 to 65535.");
+  const secrets = { JWT_SECRET_KEY: jwtConfig.secretKey, OTP_SECRET_KEY: otpConfig.secretKey };
+  for (const [name, value] of Object.entries(secrets)) {
+    if (!value || value.length < minSecretLength) {
+      problems.push(`${name} must be a random value of at least ${minSecretLength} characters.`);
+    }
+  }
+  // Remove once utilities/email.ts sends real emails.
+  if (process.env.NODE_ENV === "production") {
+    problems.push("Email delivery is not set up: codes would only be printed to the logs. Add a provider in " +
+      "src/utilities/email.ts before running with NODE_ENV=production.");
+  }
+  return problems;
+}
+
 // A sign-up can ask for new codes (resend) until it is this old; after that, register again.
 // maxAttempts counts wrong codes per sign-up, across resends.
 export const registrationConfig = {

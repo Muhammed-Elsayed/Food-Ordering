@@ -6,7 +6,7 @@
     "license": {
       "name": "ISC"
     },
-    "description": "Accounts, authentication, restaurant browsing, the cart, and cash orders for the Food Ordering backend.\n\n**Money.** Prices, fees, and minimum orders are whole numbers in the smallest unit of the\nrestaurant's `currency` (piasters for EGP): `12500` is 125.00 EGP.\n\n**Tokens.** Every login, verified sign-up, and refresh returns an `accessToken` (15 minutes) and a\n`refreshToken` (1 day, rotated on every use). Send the access token as `Authorization: Bearer <token>`.\nWhen a request returns 401 `InvalidTokenError`, call `POST /auth/refresh` once and retry.\n\n**Errors** have the shape `{ \"error\": \"...\", \"message\": \"...\" }`, sometimes with `fields`,\n`signInMethod`, or `attemptsLeft`. The two Google routes answer their own failures with `{ \"message\": \"...\" }`.\n\n**Email codes** are not emailed yet: the server prints them to its console.\n\n**Ordering.** Build the cart with `/cart/items`, show `GET /cart`, then `POST /orders` with the delivery\ndetails and the `total` the customer saw as `expectedTotal`. The server prices everything itself."
+    "description": "Accounts, authentication, restaurant browsing, the cart, and cash orders for the Food Ordering backend.\n\n**Money.** Prices, fees, and minimum orders are whole numbers in the smallest unit of the\nrestaurant's `currency` (piasters for EGP): `12500` is 125.00 EGP.\n\n**Tokens.** Every login, verified sign-up, and refresh returns an `accessToken` (15 minutes) and a\n`refreshToken` (1 day, rotated on every use). Send the access token as `Authorization: Bearer <token>`.\nWhen a request returns 401 `InvalidTokenError`, call `POST /auth/refresh` once and retry.\n\n**Errors** have the shape `{ \"error\": \"...\", \"message\": \"...\" }`, sometimes with `fields`,\n`signInMethod`, or `attemptsLeft`. The two Google routes answer their own failures with `{ \"message\": \"...\" }`.\n\n**Email codes** are not emailed yet: the server prints them to its console.\n\n**Ordering.** Build the cart with `/cart/items`, show `GET /cart`, then `POST /orders` with the delivery\ndetails and the `total` the customer saw as `expectedTotal`. The server prices everything itself.\n\n**Restaurant teams** use `/merchant`. Members have a role (`owner`, `manager`, or `staff`) per restaurant and\nare added with `npm run member:add`. Order screens can poll the order list every few seconds."
   },
   "servers": [
     {
@@ -46,6 +46,10 @@
     {
       "name": "Orders",
       "description": "Checkout (cash only for now), order history, and cancelling. Login required."
+    },
+    {
+      "name": "Merchant",
+      "description": "For a restaurant's team: see incoming orders and move them along. Login and membership required."
     }
   ],
   "paths": {
@@ -1140,7 +1144,7 @@
         "summary": "Set the new password and log in",
         "operationId": "resetPassword",
         "security": [],
-        "description": "Sets the new password, marks the email as verified, ends every session on every device, and logs\nthis device in. The reset token works once.\n\nRate limit: 10 per 15 minutes per IP.",
+        "description": "Sets the new password, marks the email as verified, ends every session on every device, and logs\nthis device in. The owner gets an email about the change. The reset token works once.\n\nRate limit: 10 per 15 minutes per IP.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3017,6 +3021,7 @@
                         "note": "Ring twice, please.",
                         "placedAt": "2026-11-24T18:30:00.000Z",
                         "cancelledAt": null,
+                        "rejectReason": null,
                         "canCancel": true
                       }
                     }
@@ -3523,6 +3528,7 @@
                         "note": "Ring twice, please.",
                         "placedAt": "2026-11-24T18:30:00.000Z",
                         "cancelledAt": null,
+                        "rejectReason": null,
                         "canCancel": true
                       }
                     }
@@ -3684,6 +3690,7 @@
                         "note": "Ring twice, please.",
                         "placedAt": "2026-11-24T18:30:00.000Z",
                         "cancelledAt": "2026-11-24T18:32:10.000Z",
+                        "rejectReason": null,
                         "canCancel": false
                       }
                     }
@@ -3752,6 +3759,736 @@
                     "value": {
                       "error": "ConflictError",
                       "message": "This order can no longer be cancelled."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/merchant/restaurants": {
+      "get": {
+        "tags": [
+          "Merchant"
+        ],
+        "summary": "Restaurants I work at",
+        "operationId": "listMyRestaurants",
+        "description": "With the user's role in each. Empty for customers who are on no team.",
+        "responses": {
+          "200": {
+            "description": "The restaurants, by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyRestaurants"
+                },
+                "examples": {
+                  "restaurants": {
+                    "value": {
+                      "restaurants": [
+                        {
+                          "id": "4b1d2c3e-0000-4000-8000-000000000010",
+                          "slug": "pizza-hut",
+                          "name": "Pizza Hut",
+                          "logoUrl": "https://cdn.example.com/restaurants/pizza-hut/logo.png",
+                          "role": "staff"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/merchant/restaurants/{restaurantId}/orders": {
+      "get": {
+        "tags": [
+          "Merchant"
+        ],
+        "summary": "The restaurant's orders",
+        "operationId": "listRestaurantOrders",
+        "description": "`new`: placed. `in_progress`: accepted and preparing. `done`: out for delivery, delivered, rejected, and cancelled. Open orders are oldest first, done ones newest first.",
+        "parameters": [
+          {
+            "name": "restaurantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tab",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "new",
+                "in_progress",
+                "done"
+              ],
+              "default": "new"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the tab. `total` counts every order in the tab.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantOrderPage"
+                },
+                "examples": {
+                  "orders": {
+                    "value": {
+                      "orders": [
+                        {
+                          "id": "5e8a7c6b-1d2f-4a3b-9c8d-7e6f5a4b3c2d",
+                          "number": 1001,
+                          "status": "placed",
+                          "currency": "EGP",
+                          "total": 45500,
+                          "placedAt": "2026-11-24T18:30:00.000Z",
+                          "itemCount": 2
+                        }
+                      ],
+                      "page": 1,
+                      "limit": 20,
+                      "total": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                },
+                "examples": {
+                  "invalidFields": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "tab": "Use new, in_progress, or done."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are not on this restaurant's team.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notMember": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This restaurant does not exist."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/merchant/restaurants/{restaurantId}/orders/{orderId}": {
+      "get": {
+        "tags": [
+          "Merchant"
+        ],
+        "summary": "One of the restaurant's orders",
+        "operationId": "getRestaurantOrder",
+        "description": "Items, notes, phone, address, and the history of who changed the status and when.",
+        "parameters": [
+          {
+            "name": "restaurantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "orderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantOrderResponse"
+                },
+                "examples": {
+                  "order": {
+                    "value": {
+                      "order": {
+                        "id": "5e8a7c6b-1d2f-4a3b-9c8d-7e6f5a4b3c2d",
+                        "number": 1001,
+                        "status": "accepted",
+                        "items": [
+                          {
+                            "id": "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "itemPrice": 14000,
+                            "unitPrice": 21500,
+                            "quantity": 2,
+                            "lineTotal": 43000,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ]
+                          }
+                        ],
+                        "currency": "EGP",
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "paymentMethod": "cash",
+                        "address": {
+                          "area": "Maadi",
+                          "street": "9 Road 233",
+                          "building": "12",
+                          "floor": "3",
+                          "apartment": "7",
+                          "landmark": "Next to the bakery",
+                          "notes": null,
+                          "latitude": 29.9602,
+                          "longitude": 31.2569
+                        },
+                        "phone": "+201012345678",
+                        "note": "Ring twice, please.",
+                        "placedAt": "2026-11-24T18:30:00.000Z",
+                        "cancelledAt": null,
+                        "rejectReason": null,
+                        "history": [
+                          {
+                            "status": "placed",
+                            "at": "2026-11-24T18:30:00.000Z",
+                            "by": "Sara Adel"
+                          },
+                          {
+                            "status": "accepted",
+                            "at": "2026-11-24T18:31:20.000Z",
+                            "by": "Ali Hassan"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are not on this restaurant's team, or it has no such order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notMember": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This restaurant does not exist."
+                    }
+                  },
+                  "noOrder": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This order does not exist."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is missing a secret in its configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingConfig": {
+                    "value": {
+                      "error": "MissingConfigError",
+                      "message": "Set JWT_SECRET_KEY in .env, then restart."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Merchant"
+        ],
+        "summary": "Accept, reject, or move an order",
+        "operationId": "updateRestaurantOrder",
+        "description": "One step at a time: `placed` → `accepted` → `preparing` → `out_for_delivery`, or `placed` → `rejected`. A rejection needs a `reason`, which the customer sees. If someone else changed the order first, the answer is 409 `OrderStatusConflictError` with its current `status`: reload the order.",
+        "parameters": [
+          {
+            "name": "restaurantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "orderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrderRequest"
+              },
+              "examples": {
+                "accept": {
+                  "value": {
+                    "status": "accepted"
+                  }
+                },
+                "reject": {
+                  "value": {
+                    "status": "rejected",
+                    "reason": "We ran out of dough."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The order with its new status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantOrderResponse"
+                },
+                "examples": {
+                  "order": {
+                    "value": {
+                      "order": {
+                        "id": "5e8a7c6b-1d2f-4a3b-9c8d-7e6f5a4b3c2d",
+                        "number": 1001,
+                        "status": "accepted",
+                        "items": [
+                          {
+                            "id": "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e",
+                            "menuItemId": "4b1d2c3e-0000-4000-8000-000000000031",
+                            "name": "Margherita",
+                            "itemPrice": 14000,
+                            "unitPrice": 21500,
+                            "quantity": 2,
+                            "lineTotal": 43000,
+                            "note": "Extra crispy",
+                            "options": [
+                              {
+                                "groupName": "Size",
+                                "name": "Large",
+                                "extraPrice": 6000
+                              },
+                              {
+                                "groupName": "Extra toppings",
+                                "name": "Olives",
+                                "extraPrice": 1500
+                              }
+                            ]
+                          }
+                        ],
+                        "currency": "EGP",
+                        "subtotal": 43000,
+                        "deliveryFee": 2500,
+                        "total": 45500,
+                        "paymentMethod": "cash",
+                        "address": {
+                          "area": "Maadi",
+                          "street": "9 Road 233",
+                          "building": "12",
+                          "floor": "3",
+                          "apartment": "7",
+                          "landmark": "Next to the bakery",
+                          "notes": null,
+                          "latitude": 29.9602,
+                          "longitude": 31.2569
+                        },
+                        "phone": "+201012345678",
+                        "note": "Ring twice, please.",
+                        "placedAt": "2026-11-24T18:30:00.000Z",
+                        "cancelledAt": null,
+                        "rejectReason": null,
+                        "history": [
+                          {
+                            "status": "placed",
+                            "at": "2026-11-24T18:30:00.000Z",
+                            "by": "Sara Adel"
+                          },
+                          {
+                            "status": "accepted",
+                            "at": "2026-11-24T18:31:20.000Z",
+                            "by": "Ali Hassan"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body. `fields` names every invalid field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                },
+                "examples": {
+                  "invalidFields": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "Some fields are invalid.",
+                      "fields": {
+                        "reason": "Tell the customer why, in 1 to 200 characters."
+                      }
+                    }
+                  },
+                  "invalidJson": {
+                    "value": {
+                      "error": "BadRequestError",
+                      "message": "The request body must be valid JSON of at most 10 KB."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired access token, or the session has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingToken": {
+                    "value": {
+                      "error": "MissingTokenError",
+                      "message": "Missing authentication token, please login first"
+                    }
+                  },
+                  "expiredOrInvalid": {
+                    "value": {
+                      "error": "InvalidTokenError",
+                      "message": "The provided token is invalid or expired, please login first"
+                    }
+                  },
+                  "sessionEnded": {
+                    "value": {
+                      "error": "UnauthorizedError",
+                      "message": "Your session has ended. Log in again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You are not on this restaurant's team, or it has no such order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notMember": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This restaurant does not exist."
+                    }
+                  },
+                  "noOrder": {
+                    "value": {
+                      "error": "NotFoundError",
+                      "message": "This order does not exist."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The order is not at the step before this one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderStatusConflict"
+                },
+                "examples": {
+                  "cancelledMeanwhile": {
+                    "value": {
+                      "error": "OrderStatusConflictError",
+                      "message": "This order is cancelled, so it can't be changed to accepted.",
+                      "status": "cancelled"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the limit resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit": {
+                "description": "e.g. `limit=5, remaining=0, reset=900`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "RateLimit-Policy": {
+                "description": "e.g. `5;w=900`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "rateLimited": {
+                    "value": {
+                      "error": "TooManyRequestsError",
+                      "message": "Too many order updates. Try again later."
                     }
                   }
                 }
@@ -5475,7 +6212,7 @@
           "cancelled",
           "rejected"
         ],
-        "description": "Only `placed` and `cancelled` are used until the restaurant app exists."
+        "description": "The customer places and cancels; the restaurant sets the rest. Nothing sets `delivered` yet."
       },
       "Order": {
         "type": "object",
@@ -5495,6 +6232,7 @@
           "note",
           "placedAt",
           "cancelledAt",
+          "rejectReason",
           "canCancel"
         ],
         "properties": {
@@ -5558,6 +6296,11 @@
             "type": "string",
             "format": "date-time",
             "nullable": true
+          },
+          "rejectReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Why the restaurant rejected the order; null otherwise."
           },
           "canCancel": {
             "type": "boolean",
@@ -5642,6 +6385,274 @@
           "total": {
             "type": "integer",
             "description": "Orders across all pages."
+          }
+        }
+      },
+      "RestaurantRole": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "manager",
+          "staff"
+        ]
+      },
+      "MyRestaurants": {
+        "type": "object",
+        "required": [
+          "restaurants"
+        ],
+        "properties": {
+          "restaurants": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/OrderRestaurant"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "role"
+                  ],
+                  "properties": {
+                    "role": {
+                      "$ref": "#/components/schemas/RestaurantRole"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "UpdateOrderRequest": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "preparing",
+              "out_for_delivery"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Required for `rejected`, not allowed otherwise."
+          }
+        }
+      },
+      "MerchantOrder": {
+        "type": "object",
+        "required": [
+          "id",
+          "number",
+          "status",
+          "items",
+          "currency",
+          "subtotal",
+          "deliveryFee",
+          "total",
+          "paymentMethod",
+          "address",
+          "phone",
+          "note",
+          "placedAt",
+          "cancelledAt",
+          "rejectReason",
+          "history"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "number": {
+            "type": "integer",
+            "example": 1001
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderItem"
+            }
+          },
+          "currency": {
+            "type": "string",
+            "example": "EGP"
+          },
+          "subtotal": {
+            "type": "integer"
+          },
+          "deliveryFee": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "paymentMethod": {
+            "type": "string",
+            "enum": [
+              "cash"
+            ]
+          },
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "phone": {
+            "type": "string",
+            "example": "+201012345678",
+            "description": "The customer's phone for this order, E.164."
+          },
+          "note": {
+            "type": "string",
+            "nullable": true
+          },
+          "placedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cancelledAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "rejectReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderEvent"
+            },
+            "description": "Oldest first."
+          }
+        }
+      },
+      "OrderEvent": {
+        "type": "object",
+        "required": [
+          "status",
+          "at",
+          "by"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "by": {
+            "type": "string",
+            "nullable": true,
+            "description": "Name of the customer or team member; null if unknown."
+          }
+        }
+      },
+      "MerchantOrderResponse": {
+        "type": "object",
+        "required": [
+          "order"
+        ],
+        "properties": {
+          "order": {
+            "$ref": "#/components/schemas/MerchantOrder"
+          }
+        }
+      },
+      "MerchantOrderPage": {
+        "type": "object",
+        "required": [
+          "orders",
+          "page",
+          "limit",
+          "total"
+        ],
+        "properties": {
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "number",
+                "status",
+                "itemCount",
+                "currency",
+                "total",
+                "placedAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "number": {
+                  "type": "integer"
+                },
+                "status": {
+                  "$ref": "#/components/schemas/OrderStatus"
+                },
+                "itemCount": {
+                  "type": "integer",
+                  "description": "Sum of quantities."
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": "integer"
+                },
+                "placedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          "page": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer",
+            "description": "Orders in the tab, across all pages."
+          }
+        }
+      },
+      "OrderStatusConflict": {
+        "type": "object",
+        "required": [
+          "error",
+          "message",
+          "status"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "OrderStatusConflictError"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
           }
         }
       }

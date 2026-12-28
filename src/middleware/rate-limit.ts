@@ -53,3 +53,10 @@ export function createOrderRateLimits() {
     placeOrderByUser: limiter(minutes(60), 20, "Too many order attempts. Try again later.", byUser),
   };
 }
+
+// Create once per app; mount after verifyToken. High enough for a busy kitchen on one account.
+export function createMerchantRateLimits() {
+  return {
+    orderUpdatesByUser: limiter(minutes(15), 600, "Too many order updates. Try again later.", byUser),
+  };
+}

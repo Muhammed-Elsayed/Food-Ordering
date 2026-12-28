@@ -1,0 +1,16 @@
+// One status an order reached, when, and who moved it there. Written in the same transaction
+// as the status itself. changedById becomes null if that person's account is ever deleted.
+model OrderEvent {
+  id          String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId     String      @map("order_id") @db.Uuid
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status      OrderStatus
+  changedById String?     @map("changed_by_id") @db.Uuid
+  changedBy   User?       @relation(fields: [changedById], references: [id], onDelete: SetNull)
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  // An order never returns to a status, so each one appears at most once.
+  @@unique([orderId, status], map: "order_events_order_id_status_key")
+  @@index([changedById], map: "order_events_changed_by_id_idx")
+  @@map("order_events")
+}

@@ -347,3 +347,117 @@ test('PostgreSQL: parallel requests on one cart never double an order or a cart'
     await database.disconnect();
   }
 });
+
+// Runs the merchant services against PostgreSQL, inside a transaction that is rolled back.
+test('PostgreSQL constraints and queries for restaurant members and order events', {
+  skip: process.env.RUN_DB_TESTS !== '1',
+}, async () => {
+  const { database } = require('../dist/db/index.js');
+  const { MemberService } = require('../dist/services/member-service.js');
+  const { MerchantOrderService } = require('../dist/services/merchant-order-service.js');
+  const marker = new Error('Rollback test data');
+  try {
+    await database.connect();
+    await assert.rejects(database.client.$transaction(async (tx) => {
+      const suffix = randomUUID().slice(0, 8);
+      async function rejected(operation) {
+        await tx.$executeRawUnsafe('SAVEPOINT constraint_check');
+        await assert.rejects(operation, `Expected a rejection: ${operation}`);
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT constraint_check');
+        await tx.$executeRawUnsafe('RELEASE SAVEPOINT constraint_check');
+      }
+      const customer = await tx.user.create({ data: { email: `diner-${suffix}@example.invalid`, passwordHash: 'test-hash' } });
+      const staff = await tx.user.create({ data: { email: `staff-${suffix}@example.invalid`, passwordHash: 'test-hash', firstName: 'Ali' } });
+      const kitchen = { deliveryFee: 2000, deliveryMinutesMin: 20, deliveryMinutesMax: 30 };
+      const zebra = await tx.restaurant.create({ data: { ...kitchen, name: 'Zebra', slug: `zebra-${suffix}` } });
+      const apple = await tx.restaurant.create({ data: { ...kitchen, name: 'Apple', slug: `apple-${suffix}` } });
+
+      const db = insideTransaction(tx);
+      const members = new MemberService(db);
+      const merchant = new MerchantOrderService(db);
+      assert.equal(await members.findRole(staff.id, zebra.id), null);
+      await members.setRole(staff.id, zebra.id, 'staff');
+      await members.setRole(staff.id, apple.id, 'staff');
+      await members.setRole(staff.id, apple.id, 'owner');
+      assert.deepEqual((await members.listRestaurants(staff.id)).map(({ name, role }) => [name, role]), [['Apple', 'owner'], ['Zebra', 'staff']]);
+      await rejected(() => tx.restaurantMember.create({ data: { userId: staff.id, restaurantId: zebra.id, role: 'owner' } }));
+
+      const row = {
+        userId: customer.id, restaurantId: zebra.id, paymentMethod: 'cash', currency: 'EGP', subtotal: 10000,
+        deliveryFee: 2000, total: 12000, phone: '+201012345678', area: 'Maadi', street: 'Road 9', building: '12',
+      };
+      await rejected(() => tx.order.create({ data: { ...row, status: 'rejected' } }));
+      await rejected(() => tx.order.create({ data: { ...row, status: 'rejected', rejectReason: '  ' } }));
+      await rejected(() => tx.order.create({ data: { ...row, status: 'rejected', rejectReason: 'x'.repeat(201) } }));
+      await rejected(() => tx.order.create({ data: { ...row, rejectReason: 'Closed' } }));
+
+      const order = await tx.order.create({ data: row });
+      assert.equal((await merchant.update(zebra.id, order.id, staff.id, { status: 'accepted', reason: null })).status, 'accepted');
+      await rejected(() => tx.orderEvent.create({ data: { orderId: order.id, status: 'accepted' } }));
+      await assert.rejects(merchant.update(zebra.id, order.id, staff.id, { status: 'rejected', reason: 'Closed' }), { status: 409 });
+      await assert.rejects(merchant.update(apple.id, order.id, staff.id, { status: 'preparing', reason: null }), { status: 404 });
+      const second = await tx.order.create({ data: row });
+      const refused = await merchant.update(zebra.id, second.id, staff.id, { status: 'rejected', reason: 'Closed' });
+      assert.deepEqual([refused.rejectReason, refused.history.map(event => [event.status, event.by])], ['Closed', [['rejected', 'Ali']]]);
+      assert.deepEqual((await merchant.list(zebra.id, { tab: 'in_progress', page: 1, limit: 20 })).orders.map(({ id }) => id), [order.id]);
+      assert.equal((await merchant.list(zebra.id, { tab: 'done', page: 1, limit: 20 })).total, 1);
+      assert.equal((await merchant.list(apple.id, { tab: 'in_progress', page: 1, limit: 20 })).total, 0);
+
+      // Deleting a team member removes the membership but keeps what they did, without a name.
+      await tx.user.delete({ where: { id: staff.id } });
+      assert.equal(await tx.restaurantMember.count({ where: { userId: staff.id } }), 0);
+      assert.deepEqual((await merchant.get(zebra.id, order.id)).history.map(event => [event.status, event.by]), [['accepted', null]]);
+      throw marker;
+    }, { timeout: 20_000 }), error => error === marker);
+  } finally {
+    await database.disconnect();
+  }
+});
+
+// Commits rows for the same reason as the cart test above, and deletes what it created.
+test('PostgreSQL: accept, reject, and cancel at the same moment have exactly one winner', {
+  skip: process.env.RUN_DB_TESTS !== '1',
+}, async () => {
+  const { database } = require('../dist/db/index.js');
+  const { OrderService } = require('../dist/services/order-service.js');
+  const { MerchantOrderService } = require('../dist/services/merchant-order-service.js');
+  const client = database.client;
+  const suffix = randomUUID().slice(0, 8);
+  let user;
+  let restaurant;
+  try {
+    await database.connect();
+    user = await client.user.create({ data: { email: `accept-${suffix}@example.invalid`, passwordHash: 'test-hash' } });
+    restaurant = await client.restaurant.create({ data: {
+      slug: `accept-${suffix}`, name: 'Accept Kitchen', deliveryFee: 1000, deliveryMinutesMin: 10, deliveryMinutesMax: 20,
+    } });
+    const orders = new OrderService(database);
+    const merchant = new MerchantOrderService(database);
+    for (let round = 0; round < 20; round++) {
+      const { id } = await client.order.create({ data: {
+        userId: user.id, restaurantId: restaurant.id, paymentMethod: 'cash', currency: 'EGP', subtotal: 5000,
+        deliveryFee: 1000, total: 6000, phone: '+201012345678', area: 'Maadi', street: 'Road 9', building: '12',
+      } });
+      const moves = [
+        () => orders.cancel(user.id, id),
+        () => merchant.update(restaurant.id, id, user.id, { status: 'accepted', reason: null }),
+        () => merchant.update(restaurant.id, id, user.id, { status: 'accepted', reason: null }),
+        () => merchant.update(restaurant.id, id, user.id, { status: 'rejected', reason: 'Closed' }),
+      ];
+      // A different one starts first each round.
+      const results = await Promise.allSettled(moves.map((_, i) => moves[(i + round) % moves.length]()));
+      const lost = results.filter(result => result.status === 'rejected');
+      assert.equal(lost.length, 3);
+      assert.ok(lost.every(({ reason }) => reason.status === 409), String(lost.map(({ reason }) => reason)));
+      const { status, events } = await client.order.findUnique({ where: { id }, select: { status: true, events: true } });
+      assert.deepEqual(events.map(event => event.status), [status]);
+    }
+  } finally {
+    if (user) {
+      await client.order.deleteMany({ where: { userId: user.id } });
+      await client.user.deleteMany({ where: { id: user.id } });
+    }
+    if (restaurant) await client.restaurant.deleteMany({ where: { id: restaurant.id } });
+    await database.disconnect();
+  }
+});

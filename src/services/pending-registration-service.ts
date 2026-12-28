@@ -34,9 +34,10 @@ export class PendingRegistrationService {
     const id = randomUUID();
     // Hashed before anything is stored, so a missing OTP secret stores nothing.
     const { code, fields } = newCode(id);
-    // Sign-ups too old to finish are dropped whenever the same email signs up again.
+    // Sign-ups too old to finish, whoever started them, are dropped on every new sign-up, so
+    // details of people who never finished do not pile up.
     await this.db.client.pendingRegistration.deleteMany({
-      where: { email: registration.email, createdAt: { lte: secondsAgo(registrationConfig.expiresIn) } },
+      where: { createdAt: { lte: secondsAgo(registrationConfig.expiresIn) } },
     });
     const { createdAt } = await this.db.client.pendingRegistration.create({
       data: { id, ...registration, ...fields, createdAt: new Date() }, select: { createdAt: true },

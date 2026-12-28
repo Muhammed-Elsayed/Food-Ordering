@@ -210,6 +210,16 @@ test('after an hour a sign-up can no longer be finished, and the next sign-up cl
   assert.deepEqual(app.pendingRegistrations.map(row => row.id), [next.body.registrationId]);
 });
 
+test('a new sign-up clears old unfinished sign-ups of other emails, but not recent ones', async () => {
+  const app = setup(undefined, { users: [] });
+  await app.register({ ...registration, email: 'old@example.com' });
+  app.advance(30 * 60);
+  await app.register({ ...registration, email: 'recent@example.com' });
+  app.advance(30 * 60);
+  await app.register(registration);
+  assert.deepEqual(app.pendingRegistrations.map(row => row.email), ['recent@example.com', email]);
+});
+
 test('verify and resend need a registrationId from register and a well-formed code', async () => {
   const app = setup(undefined, { users: [] });
   await app.register(registration);

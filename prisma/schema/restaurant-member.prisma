@@ -1,0 +1,23 @@
+enum RestaurantRole {
+  owner
+  manager
+  staff
+
+  @@map("restaurant_role")
+}
+
+// Someone who works at a restaurant. The role belongs to the membership, not the user, so one
+// person can have different roles at two restaurants and still order food as a customer.
+model RestaurantMember {
+  userId       String         @map("user_id") @db.Uuid
+  user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurantId String         @map("restaurant_id") @db.Uuid
+  restaurant   Restaurant     @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  role         RestaurantRole
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@id([userId, restaurantId])
+  @@index([restaurantId], map: "restaurant_members_restaurant_id_idx")
+  @@map("restaurant_members")
+}

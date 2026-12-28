@@ -87,12 +87,27 @@ const orderExample = {
     options: cartLine.options.map(({ id, ...option }) => option),
   }],
   currency: 'EGP', subtotal: 43000, deliveryFee: 2500, total: 45500, paymentMethod: 'cash', address: checkoutAddress,
-  phone: '+201012345678', note: 'Ring twice, please.', placedAt: '2026-11-24T18:30:00.000Z', cancelledAt: null, canCancel: true,
+  phone: '+201012345678', note: 'Ring twice, please.', placedAt: '2026-11-24T18:30:00.000Z', cancelledAt: null, rejectReason: null, canCancel: true,
+};
+const { restaurant: _restaurant, canCancel: _canCancel, ...sharedOrder } = orderExample;
+const merchantOrderExample = {
+  ...sharedOrder, status: 'accepted',
+  history: [
+    { status: 'placed', at: '2026-11-24T18:30:00.000Z', by: 'Sara Adel' },
+    { status: 'accepted', at: '2026-11-24T18:31:20.000Z', by: 'Ali Hassan' },
+  ],
 };
 const cartResponse = (description, examples) => ({ description, content: json(ref('CartResponse'), examples) });
 const orderResponse = (description, example = orderExample) => ({ description, content: json(ref('OrderResponse'), { order: { order: example } }) });
+const merchantOrderResponse = description => ({ description, content: json(ref('MerchantOrderResponse'), { order: { order: merchantOrderExample } }) });
 const notInCart = { description: 'No line with this id in your cart.', content: json(ref('Error'), { notInCart: err('NotFoundError', 'This item is not in your cart.') }) };
 const orderNotFound = { description: 'No order with this id is yours.', content: json(ref('Error'), { notFound: err('NotFoundError', 'This order does not exist.') }) };
+const notMember = err('NotFoundError', 'This restaurant does not exist.');
+const merchantNotFound = {
+  description: 'You are not on this restaurant\'s team, or it has no such order.',
+  content: json(ref('Error'), { notMember, noOrder: err('NotFoundError', 'This order does not exist.') }),
+};
+const uuidParam = name => ({ name, in: 'path', required: true, schema: { type: 'string', format: 'uuid' } });
 
 const rateLimitHeaders = {
   'Retry-After': { description: 'Seconds until the limit resets.', schema: { type: 'integer' } },
@@ -158,6 +173,9 @@ const openapi = {
       '',
       '**Ordering.** Build the cart with `/cart/items`, show `GET /cart`, then `POST /orders` with the delivery',
       'details and the `total` the customer saw as `expectedTotal`. The server prices everything itself.',
+      '',
+      '**Restaurant teams** use `/merchant`. Members have a role (`owner`, `manager`, or `staff`) per restaurant and',
+      'are added with `npm run member:add`. Order screens can poll the order list every few seconds.',
     ].join('\n'),
   },
   servers: [{ url: 'http://localhost:3000', description: 'Local development' }],
@@ -176,6 +194,7 @@ const openapi = {
       description: 'One cart per customer, from one restaurant, priced at today\'s menu every time it is read. Login required.',
     },
     { name: 'Orders', description: 'Checkout (cash only for now), order history, and cancelling. Login required.' },
+    { name: 'Merchant', description: 'For a restaurant\'s team: see incoming orders and move them along. Login and membership required.' },
   ],
   paths: {
     '/health': {
@@ -378,7 +397,7 @@ const openapi = {
         tags: ['Password'], summary: 'Set the new password and log in', operationId: 'resetPassword', security: [],
         description: [
           'Sets the new password, marks the email as verified, ends every session on every device, and logs',
-          'this device in. The reset token works once.',
+          'this device in. The owner gets an email about the change. The reset token works once.',
           '',
           'Rate limit: 10 per 15 minutes per IP.',
         ].join('\n'),
@@ -705,6 +724,82 @@ const openapi = {
           401: unauthorizedToken,
           404: orderNotFound,
           409: { description: 'The order is past `placed`.', content: json(ref('Error'), { tooLate: err('ConflictError', 'This order can no longer be cancelled.') }) },
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+    },
+    '/merchant/restaurants': {
+      get: {
+        tags: ['Merchant'], summary: 'Restaurants I work at', operationId: 'listMyRestaurants',
+        description: 'With the user\'s role in each. Empty for customers who are on no team.',
+        responses: {
+          200: {
+            description: 'The restaurants, by name.',
+            content: json(ref('MyRestaurants'), { restaurants: { restaurants: [{ ...orderExample.restaurant, role: 'staff' }] } }),
+          },
+          401: unauthorizedToken,
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+    },
+    '/merchant/restaurants/{restaurantId}/orders': {
+      get: {
+        tags: ['Merchant'], summary: 'The restaurant\'s orders', operationId: 'listRestaurantOrders',
+        description: '`new`: placed. `in_progress`: accepted and preparing. `done`: out for delivery, delivered, rejected, and cancelled. Open orders are oldest first, done ones newest first.',
+        parameters: [
+          uuidParam('restaurantId'),
+          { name: 'tab', in: 'query', required: false, schema: { type: 'string', enum: ['new', 'in_progress', 'done'], default: 'new' } },
+          { name: 'page', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 10000, default: 1 } },
+          { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 } },
+        ],
+        responses: {
+          200: {
+            description: 'One page of the tab. `total` counts every order in the tab.',
+            content: json(ref('MerchantOrderPage'), { orders: { orders: [{
+              id: orderExample.id, number: 1001, status: 'placed', currency: 'EGP', total: 45500,
+              placedAt: orderExample.placedAt, itemCount: 2,
+            }], page: 1, limit: 20, total: 1 } }),
+          },
+          400: {
+            description: 'Invalid query.',
+            content: json(ref('ValidationError'), { invalidFields: err('BadRequestError', 'Some fields are invalid.', { fields: { tab: 'Use new, in_progress, or done.' } }) }),
+          },
+          401: unauthorizedToken,
+          404: { description: 'You are not on this restaurant\'s team.', content: json(ref('Error'), { notMember }) },
+          503: missingConfig('JWT_SECRET_KEY'),
+        },
+      },
+    },
+    '/merchant/restaurants/{restaurantId}/orders/{orderId}': {
+      get: {
+        tags: ['Merchant'], summary: 'One of the restaurant\'s orders', operationId: 'getRestaurantOrder',
+        description: 'Items, notes, phone, address, and the history of who changed the status and when.',
+        parameters: [uuidParam('restaurantId'), uuidParam('orderId')],
+        responses: { 200: merchantOrderResponse('The order.'), 401: unauthorizedToken, 404: merchantNotFound, 503: missingConfig('JWT_SECRET_KEY') },
+      },
+      patch: {
+        tags: ['Merchant'], summary: 'Accept, reject, or move an order', operationId: 'updateRestaurantOrder',
+        description: [
+          'One step at a time: `placed` → `accepted` → `preparing` → `out_for_delivery`, or `placed` → `rejected`.',
+          'A rejection needs a `reason`, which the customer sees. If someone else changed the order first, the answer',
+          'is 409 `OrderStatusConflictError` with its current `status`: reload the order.',
+        ].join(' '),
+        parameters: [uuidParam('restaurantId'), uuidParam('orderId')],
+        requestBody: { required: true, content: json(ref('UpdateOrderRequest'), {
+          accept: { status: 'accepted' }, reject: { status: 'rejected', reason: 'We ran out of dough.' },
+        }) },
+        responses: {
+          200: merchantOrderResponse('The order with its new status.'),
+          400: validation({ reason: 'Tell the customer why, in 1 to 200 characters.' }),
+          401: unauthorizedToken,
+          404: merchantNotFound,
+          409: {
+            description: 'The order is not at the step before this one.',
+            content: json(ref('OrderStatusConflict'), {
+              cancelledMeanwhile: err('OrderStatusConflictError', "This order is cancelled, so it can't be changed to accepted.", { status: 'cancelled' }),
+            }),
+          },
+          429: tooMany('Too many order updates. Try again later.'),
           503: missingConfig('JWT_SECRET_KEY'),
         },
       },
@@ -1114,11 +1209,11 @@ const openapi = {
       },
       OrderStatus: {
         type: 'string', enum: ['placed', 'accepted', 'preparing', 'out_for_delivery', 'delivered', 'cancelled', 'rejected'],
-        description: 'Only `placed` and `cancelled` are used until the restaurant app exists.',
+        description: 'The customer places and cancels; the restaurant sets the rest. Nothing sets `delivered` yet.',
       },
       Order: {
         type: 'object',
-        required: ['id', 'number', 'status', 'restaurant', 'items', 'currency', 'subtotal', 'deliveryFee', 'total', 'paymentMethod', 'address', 'phone', 'note', 'placedAt', 'cancelledAt', 'canCancel'],
+        required: ['id', 'number', 'status', 'restaurant', 'items', 'currency', 'subtotal', 'deliveryFee', 'total', 'paymentMethod', 'address', 'phone', 'note', 'placedAt', 'cancelledAt', 'rejectReason', 'canCancel'],
         properties: {
           id: { type: 'string', format: 'uuid' },
           number: { type: 'integer', example: 1001, description: 'Short number to show, e.g. #1001.' },
@@ -1133,6 +1228,7 @@ const openapi = {
           note: { type: 'string', nullable: true },
           placedAt: { type: 'string', format: 'date-time' },
           cancelledAt: { type: 'string', format: 'date-time', nullable: true },
+          rejectReason: { type: 'string', nullable: true, description: 'Why the restaurant rejected the order; null otherwise.' },
           canCancel: { type: 'boolean', description: 'True while `placed`.' },
         },
       },
@@ -1151,6 +1247,60 @@ const openapi = {
           orders: { type: 'array', items: ref('OrderSummary') },
           page: { type: 'integer' }, limit: { type: 'integer' }, total: { type: 'integer', description: 'Orders across all pages.' },
         },
+      },
+      RestaurantRole: { type: 'string', enum: ['owner', 'manager', 'staff'] },
+      MyRestaurants: {
+        type: 'object', required: ['restaurants'],
+        properties: { restaurants: { type: 'array', items: { allOf: [
+          ref('OrderRestaurant'), { type: 'object', required: ['role'], properties: { role: ref('RestaurantRole') } },
+        ] } } },
+      },
+      UpdateOrderRequest: {
+        type: 'object', required: ['status'],
+        properties: {
+          status: { type: 'string', enum: ['accepted', 'rejected', 'preparing', 'out_for_delivery'] },
+          reason: { type: 'string', minLength: 1, maxLength: 200, description: 'Required for `rejected`, not allowed otherwise.' },
+        },
+      },
+      MerchantOrder: {
+        type: 'object',
+        required: ['id', 'number', 'status', 'items', 'currency', 'subtotal', 'deliveryFee', 'total', 'paymentMethod', 'address', 'phone', 'note', 'placedAt', 'cancelledAt', 'rejectReason', 'history'],
+        properties: {
+          id: { type: 'string', format: 'uuid' }, number: { type: 'integer', example: 1001 }, status: ref('OrderStatus'),
+          items: { type: 'array', items: ref('OrderItem') }, currency: { type: 'string', example: 'EGP' },
+          subtotal: { type: 'integer' }, deliveryFee: { type: 'integer' }, total: { type: 'integer' },
+          paymentMethod: { type: 'string', enum: ['cash'] }, address: ref('Address'),
+          phone: { type: 'string', example: '+201012345678', description: 'The customer\'s phone for this order, E.164.' },
+          note: { type: 'string', nullable: true }, placedAt: { type: 'string', format: 'date-time' },
+          cancelledAt: { type: 'string', format: 'date-time', nullable: true }, rejectReason: { type: 'string', nullable: true },
+          history: { type: 'array', items: ref('OrderEvent'), description: 'Oldest first.' },
+        },
+      },
+      OrderEvent: {
+        type: 'object', required: ['status', 'at', 'by'],
+        properties: {
+          status: ref('OrderStatus'), at: { type: 'string', format: 'date-time' },
+          by: { type: 'string', nullable: true, description: 'Name of the customer or team member; null if unknown.' },
+        },
+      },
+      MerchantOrderResponse: { type: 'object', required: ['order'], properties: { order: ref('MerchantOrder') } },
+      MerchantOrderPage: {
+        type: 'object', required: ['orders', 'page', 'limit', 'total'],
+        properties: {
+          orders: { type: 'array', items: {
+            type: 'object', required: ['id', 'number', 'status', 'itemCount', 'currency', 'total', 'placedAt'],
+            properties: {
+              id: { type: 'string', format: 'uuid' }, number: { type: 'integer' }, status: ref('OrderStatus'),
+              itemCount: { type: 'integer', description: 'Sum of quantities.' }, currency: { type: 'string' },
+              total: { type: 'integer' }, placedAt: { type: 'string', format: 'date-time' },
+            },
+          } },
+          page: { type: 'integer' }, limit: { type: 'integer' }, total: { type: 'integer', description: 'Orders in the tab, across all pages.' },
+        },
+      },
+      OrderStatusConflict: {
+        type: 'object', required: ['error', 'message', 'status'],
+        properties: { error: { type: 'string', enum: ['OrderStatusConflictError'] }, message: { type: 'string' }, status: ref('OrderStatus') },
       },
     },
   },
@@ -1325,6 +1475,27 @@ const collection = {
         request('My orders', 'GET', '/orders?page=1&limit=20', { auth: true }),
         request('One order', 'GET', '/orders/{{orderId}}', { auth: true }),
         request('Cancel order', 'POST', '/orders/{{orderId}}/cancel', { auth: true }),
+      ],
+    },
+    {
+      name: 'Merchant',
+      item: [
+        request('My restaurants', 'GET', '/merchant/restaurants', {
+          auth: true,
+          description: 'Log in as someone added with `npm run member:add -- <email> buffalo-burger staff`. Saves the first restaurant\'s id as restaurantId.',
+          tests: ['if (pm.response.code === 200 && pm.response.json().restaurants.length) pm.globals.set("restaurantId", pm.response.json().restaurants[0].id);'],
+        }),
+        request('New orders', 'GET', '/merchant/restaurants/{{restaurantId}}/orders?tab=new&page=1&limit=20', {
+          auth: true,
+          description: 'Tabs: new, in_progress, done. Saves the oldest order\'s id as merchantOrderId.',
+          tests: ['if (pm.response.code === 200 && pm.response.json().orders.length) pm.globals.set("merchantOrderId", pm.response.json().orders[0].id);'],
+        }),
+        request('One restaurant order', 'GET', '/merchant/restaurants/{{restaurantId}}/orders/{{merchantOrderId}}', { auth: true }),
+        ...[
+          ['Accept', { status: 'accepted' }], ['Start preparing', { status: 'preparing' }],
+          ['Send out for delivery', { status: 'out_for_delivery' }], ['Reject', { status: 'rejected', reason: 'We ran out of dough.' }],
+        ].map(([name, requestBody]) =>
+          request(name, 'PATCH', '/merchant/restaurants/{{restaurantId}}/orders/{{merchantOrderId}}', { auth: true, body: requestBody })),
       ],
     },
     {
